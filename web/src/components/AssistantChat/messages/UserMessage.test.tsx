@@ -30,7 +30,7 @@ beforeEach(() => {
     }
 })
 
-it.each(['timer', 'doorbell', 'message', 'dream', 'initial'] as const)('toggles main agent %s inputs', kind => {
+it.each(['timer', 'doorbell', 'message', 'dream', 'handoff', 'initial'] as const)('toggles main agent %s inputs', kind => {
     message.metadata.custom.hamlet!.kind = kind
     const { rerender } = render(<HappyUserMessage />)
     const toggle = screen.getByRole('button', { name: `hamlet.input.${kind} · worker · team` })

@@ -1,4 +1,4 @@
-import { assertQueueDrained, handoffInstructions, transferMain, type Handoff } from './handoff'
+import { handoffInstructions, handoffReady, hasQueuedInput, transferMain, type Handoff } from './handoff'
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AgentConfig, HamletBatch, ImageRef, OutgoingMessage } from '@hamlet/protocol/hamlet'
@@ -202,11 +202,11 @@ export class HamletStore {
             if (old?.namespace !== namespace || old.parent_id !== null) throw new Error('Current main agent required')
             const existing = this.handoff(namespace, previous)
             if (existing && !existing.incomplete) return existing
-            assertQueueDrained(this.db, old)
+            if (hasQueuedInput(this.db, old)) throw new Error('Finish queued user messages before handing off')
             if (existing) this.db.run('DELETE FROM hamlet_handoffs WHERE previous=?', [previous])
             const successor = randomUUID()
             this.db.run('INSERT INTO hamlet_handoffs(previous,namespace,successor) VALUES(?,?,?)', [previous, namespace, successor])
-            this.enqueue('hamlet-handoff', 'message', successor, handoffInstructions(successor), [], [previous])
+            this.enqueue('hamlet-handoff', 'handoff', successor, handoffInstructions(successor), [], [previous])
             return this.handoff(namespace, previous)!
         }).immediate()
     }
@@ -251,16 +251,6 @@ export class HamletStore {
                         .map((m) => m.agent)
                 } else {
                     const target = message.target.agent_id
-                    const job = actor.parent_id === null && this.handoff(actor.namespace, actor.id)
-                    if (job && !job.submitted && job.successor === target) {
-                        if (message.images.length) throw new Error('Send a text-only handoff document')
-                        const prompt = transferMain(this.db, actor, target, message.text)
-                        const result = this.enqueue(target, 'initial', target, prompt, [], [target])
-                        if (!result.event_id) throw new Error('Duplicate handoff')
-                        this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event=?',
-                            ['hamlet:' + randomUUID(), target, result.event_id])
-                        return { status: 'transferred', agent_id: target }
-                    }
                     const to = this.resolveRecipient(actor.namespace, target)
                     if (
                         !to ||
@@ -358,7 +348,7 @@ export class HamletStore {
         const rows = this.db.query<Omit<Event, 'images'> & { images: string }, [string, string]>(`
             WITH delivered AS (
                 SELECT e.*, recipient.parent_id,
-                    CASE WHEN e.kind='initial' THEN COALESCE(recipient.parent_id, 'system') ELSE e.source END AS sender
+                    CASE WHEN e.kind='handoff' THEN 'system' WHEN e.kind='initial' THEN COALESCE(recipient.parent_id, 'system') ELSE e.source END AS sender
                 FROM ${delivery} d JOIN hamlet_events e ON e.seq=d.event
                 JOIN hamlet_agents recipient ON recipient.id=d.agent
                 WHERE d.agent=?1 AND ${steer ? 'd.event' : 'd.batch'}=?2
@@ -366,7 +356,7 @@ export class HamletStore {
             SELECT e.seq, e.kind, e.sender, e.text, e.images, e.created_at, e.group_id, g.name AS group_name,
                 COALESCE(a.name, b.name) AS sender_name,
                 CASE
-                    WHEN e.kind='initial' AND e.parent_id IS NULL THEN '系统'
+                    WHEN e.kind IN ('initial','handoff') AND e.parent_id IS NULL THEN '系统'
                     WHEN e.sender=e.parent_id THEN '父节点'
                     WHEN a.parent_id=?1 THEN '直属子节点'
                     WHEN a.id IS NOT NULL THEN '同群成员'
@@ -422,16 +412,30 @@ export class HamletStore {
         }
     }
     ack(agent: string, batch: string) {
-        this.db.transaction(() => {
-            // An acknowledged preparation turn without a document is safe to retry.
-            this.db.run(`UPDATE hamlet_handoffs SET incomplete=1 WHERE previous=?1 AND submitted=0 AND EXISTS (
-                SELECT 1 FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event
-                WHERE i.agent=?1 AND i.batch=?2 AND e.source='hamlet-handoff'
-                    AND e.event_key=hamlet_handoffs.successor)`, [agent, batch])
+        return this.db.transaction(() => {
+            const job = this.db.query<{ successor: string }, [string, string]>(`
+                SELECT h.successor FROM hamlet_handoffs h
+                JOIN hamlet_events e ON e.source='hamlet-handoff' AND e.event_key=h.successor
+                JOIN hamlet_inbox i ON i.agent=h.previous AND i.event=e.seq
+                WHERE h.previous=? AND h.submitted=0 AND i.batch=?`).get(agent, batch)
+            if (job) {
+                const old = this.agent(agent)!
+                const next = job.successor
+                if (handoffReady(old, next) && !hasQueuedInput(this.db, old)) {
+                    const prompt = transferMain(this.db, old, next)
+                    const result = this.enqueue(next, 'initial', next, prompt, [], [next])
+                    if (!result.event_id) throw new Error('Duplicate handoff')
+                    this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event=?',
+                        ['hamlet:' + randomUUID(), next, result.event_id])
+                    return next
+                }
+                this.db.run('UPDATE hamlet_handoffs SET incomplete=1 WHERE previous=?', [agent])
+            }
             this.db.run(`UPDATE hamlet_handoffs SET received=1 WHERE successor=?1 AND EXISTS (
                 SELECT 1 FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event
                 WHERE i.agent=?1 AND i.batch=?2 AND e.kind='initial')`, [agent, batch])
             this.db.run('DELETE FROM hamlet_inbox WHERE agent=? AND batch=?', [agent, batch])
+            return null
         }).immediate()
     }
     addTimer(owner: string, due: number, period: number | null, text: string) {

@@ -340,9 +340,9 @@ export default {
 
   // New session form
   'hamlet.handoff.incomplete': 'Incomplete · Retry',
-  'hamlet.handoff.start': 'Hand off',
-  'hamlet.handoff.title': 'Hand off the main agent?',
-  'hamlet.handoff.body': 'The current agent will summarize tasks, notes, recorded credentials and assignments. Once submitted, this session will be archived and a fresh gpt-6.3-astra session will take over. Wait for the handoff before sending new tasks.',
+  'hamlet.handoff.start': 'Update main agent',
+  'hamlet.handoff.title': 'Update the main agent?',
+  'hamlet.handoff.body': 'The current assistant will save tasks, notes, recorded credentials and assignments in a temporary file in the working directory. The new assistant will use gpt-6.3-astra and delete the file after checking the handoff. The old conversation will be preserved.',
   'hamlet.handoff.preparing': 'Preparing · Cancel',
   'hamlet.handoff.cancelTitle': 'Cancel handoff?',
   'hamlet.handoff.cancelBody': 'The current agent will stay in charge. Preparation may continue, but the handoff will be rejected.',
@@ -354,6 +354,7 @@ export default {
   'hamlet.input.message': 'Agent message',
   'hamlet.input.doorbell': 'Doorbell',
   'hamlet.input.timer': 'Timer',
+  'hamlet.input.handoff': 'Assistant handoff',
   'hamlet.input.dream': 'Note consolidation',
   'newSession.hamletMain': 'Open Hamlet assistant',
   'newSession.hamletTimezoneHint': 'Opening the assistant saves your browser time zone. Running agents use it on their next launch.',

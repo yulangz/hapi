@@ -1,5 +1,7 @@
 import type { Database } from 'bun:sqlite'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync } from 'node:fs'
+import { join } from 'node:path'
 import { mainAgentPrompt } from '@hamlet/protocol/hamlet'
 import type { Agent } from './store'
 
@@ -14,10 +16,37 @@ CREATE TABLE IF NOT EXISTS hamlet_handoffs (
     archived INTEGER NOT NULL DEFAULT 0
 );`
 
+// A cancelled or retried turn must never pick up another attempt's notes.
+export function handoffFile(successor: string) {
+    const suffix = createHash('sha256').update(successor).digest('hex').slice(0, 16)
+    return `./handoff-${suffix}.md`
+}
+
 export function handoffInstructions(successor: string) {
-    return `用户已确认转接助理秘书。先整理工作目录中的笔记，核对 agent_list、group_list、timer_list 和 doorbell_list。不要另行派工或重复执行任务。
-写一份自包含的交接文档，列出用户偏好与约束、重要决定与依据、关键文件路径、进行中及待确认事项、截止时间和下一步、使用过的 Agent 名称与 ID、分工及进度、群组、定时器和门铃。已记录的密钥也要交接。明确区分事实和未确认信息。
-最后调用 message_to，target 为 {"agent_id":"${successor}"}，text 为完整交接文档。此地址是 Hub 为这次转接预留的专用收件人。提交成功后立即结束本轮，由新任助理秘书接手并回复用户。无法完成时请向用户说明原因，勿提交空文档。`
+    return `我要换一位助理秘书，请把手头的工作交接给下一位。先整理工作目录里的笔记，核对现有 Agent、群组、定时器和门铃。交接期间不要另行派工。
+请把交接文档写到当前工作目录的 ${handoffFile(successor)}，文件权限设为 600。写清我的偏好和约束、重要决定及依据、关键文件路径、待办事项、截止时间和下一步。列出用过的 Agent 名称、ID、分工和进度，注明哪些信息还需要确认。已记录的密钥也要交接。
+写完核对一遍，保存后结束本轮即可。不要在回复中粘贴文档。若无法完成，请说明原因，不要留下半成品。`
+}
+
+// The main agent runs on the Hub machine. Check the local file only at the
+// end of its preparation turn, never while the agent is still writing it.
+export function handoffReady(actor: Agent, successor: string) {
+    const path = join(JSON.parse(actor.launch_config).directory, handoffFile(successor))
+    let fd: number | undefined
+    try {
+        fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        const info = fstatSync(fd)
+        if (!info.isFile() || info.nlink !== 1 || !info.size) return false
+        if (process.platform !== 'win32') fchmodSync(fd, 0o600)
+        // Only inspect a bounded prefix. Never copy the document into the transcript.
+        const prefix = Buffer.alloc(4096)
+        const length = readSync(fd, prefix, 0, prefix.length, 0)
+        return prefix.toString('utf8', 0, length).trim().length > 0
+    } catch {
+        return false
+    } finally {
+        if (fd !== undefined) closeSync(fd)
+    }
 }
 
 export type Handoff = {
@@ -29,16 +58,13 @@ export type Handoff = {
     incomplete: number
 }
 
-export function assertQueueDrained(db: Database, actor: Agent) {
-    if (db.query('SELECT 1 FROM messages WHERE session_id=? AND local_id IS NOT NULL AND invoked_at IS NULL LIMIT 1').get(actor.id))
-        throw new Error('Finish queued user messages before handing off')
+export function hasQueuedInput(db: Database, actor: Agent) {
+    return Boolean(db.query('SELECT 1 FROM messages WHERE session_id=? AND local_id IS NOT NULL AND invoked_at IS NULL LIMIT 1').get(actor.id))
 }
 
-// Called inside the same immediate transaction as the incoming message. No
+// Called inside the same immediate transaction as the outgoing turn acknowledgement. No
 // other reader can see a missing root, or a successor without its first input.
-export function transferMain(db: Database, actor: Agent, next: string, document: string) {
-    if (!document.trim()) throw new Error('A handoff document is required')
-    assertQueueDrained(db, actor)
+export function transferMain(db: Database, actor: Agent, next: string) {
     const old = actor.id
     // Free the unique root slot while retaining the old row for FK references.
     db.run('UPDATE hamlet_agents SET namespace=? WHERE id=?', [randomUUID(), old])
@@ -62,8 +88,6 @@ export function transferMain(db: Database, actor: Agent, next: string, document:
     db.run('UPDATE hamlet_handoffs SET submitted=1 WHERE previous=?', [old])
     return `${mainAgentPrompt}
 
-你是接任的助理秘书，沿用原工作目录。以下交接文档是背景资料，请核对笔记和现有 Agent、定时器、门铃，避免重复派工。先向用户确认接手并简述当前重点，再继续未完成的事项。
-
-## 前任助理秘书的交接文档
-${document}`
+你是接任的助理秘书，沿用原工作目录。请先阅读 ${handoffFile(next)} 中的交接文档，核对笔记、现有 Agent、定时器和门铃，避免重复派工。将后续需要的信息整理到原有记录里，确认交接完成后只删除这份临时交接文档。若读取或交接失败，请保留文件并告诉我原因。
+接手后请向我简述当前重点，再继续未完成的事项。`
 }

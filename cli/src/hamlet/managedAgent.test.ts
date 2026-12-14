@@ -27,12 +27,14 @@ it('labels every header field for timers, doorbells, group messages and images',
         { kind: 'message', seq: 1, sender: 'p', sender_name: '秘书', relation: '父节点', created_at: at, due_at: null, group_id: 'g', group_name: '前端组', images: [], text: '停下' },
         { kind: 'timer', seq: 2, sender: 't', created_at: at, due_at: at, group_id: null, images: [], text: '跟进' },
         { kind: 'doorbell', seq: 3, sender: 'd', sender_name: 'ci', created_at: at, due_at: null, group_id: null, images: [], text: '完成' },
+        { kind: 'handoff', seq: 5, sender: 'system', relation: '系统', created_at: at, due_at: null, group_id: null, images: [], text: '交接' },
         { kind: 'dream', seq: 4, sender: 'hamlet-dream', created_at: at, due_at: null, group_id: null, images: [], text: '整理' },
     ] }, 'c')
     expect(parts.map((p) => p.text)).toEqual([
         '[Hamlet · 类型：紧急纠正（追加到你正在进行的回合） · 发送者：秘书 · 关系：你的父节点 · 发送者 agent_id：p · 群：前端组（group_id：g） · 时间：2026-11-25 16:00:00（UTC，UTC+00:00）]\n停下',
         '[Hamlet · 类型：提醒（你自己设的 timer） · timer_id：t · 计划时间：2026-11-25 16:00:00（UTC，UTC+00:00）]\n跟进',
         '[Hamlet · 类型：doorbell 事件 · doorbell：ci · doorbell_id：d · 时间：2026-11-25 16:00:00（UTC，UTC+00:00）]\n完成',
+        '[Hamlet · 类型：助理秘书交接 · 时间：2026-11-25 16:00:00（UTC，UTC+00:00）]\n交接',
         '[Hamlet · 类型：整理笔记（每日定时提醒） · 时间：2026-11-25 16:00:00（UTC，UTC+00:00）]\n整理',
     ])
 })

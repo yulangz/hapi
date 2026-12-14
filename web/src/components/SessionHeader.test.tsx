@@ -419,17 +419,17 @@ describe('main agent handoff', () => {
 
     it('confirms before requesting, allows cancellation and opens only the acknowledged successor', async () => {
         const { open, client, mainHandoff } = setup(true)
-        const start = await screen.findByRole('button', { name: 'Hand off' })
+        const start = await screen.findByRole('button', { name: 'Update main agent' })
         await waitFor(() => expect(start).toBeEnabled())
         fireEvent.click(start)
         expect(mainHandoff).not.toHaveBeenCalledWith('session-1', 'POST')
-        fireEvent.click(await screen.findByRole('button', { name: 'Hand off' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Update main agent' }))
         const cancel = await screen.findByRole('button', { name: 'Preparing · Cancel' })
         expect(mainHandoff).toHaveBeenCalledWith('session-1', 'POST')
         fireEvent.click(cancel)
         fireEvent.click(await screen.findByRole('button', { name: 'Confirm cancellation' }))
         await waitFor(() => expect(mainHandoff).toHaveBeenCalledWith('session-1', 'DELETE'))
-        await screen.findByRole('button', { name: 'Hand off' })
+        await screen.findByRole('button', { name: 'Update main agent' })
         client.setQueryData(['main-handoff', 'session-1'], { state: 'delivering' })
         expect(await screen.findByRole('button', { name: 'Awaiting receipt…' })).toBeDisabled()
         client.setQueryData(['main-handoff', 'session-1'], { state: 'received', agent_id: 'successor' })
@@ -437,8 +437,19 @@ describe('main agent handoff', () => {
         expect(open).toHaveBeenCalledWith('successor')
     })
 
+    it('keeps a prominent Chinese update button after a failed handoff', async () => {
+        localStorage.setItem('hamlet-lang', 'zh-CN')
+        const { client } = setup(true)
+        const button = await screen.findByRole('button', { name: '更新主 Agent' })
+        await waitFor(() => expect(button).toBeEnabled())
+        client.setQueryData(['main-handoff', 'session-1'], { state: 'incomplete' })
+        await waitFor(() => expect(button).toHaveAttribute('title', '交接未完成 · 重试'))
+        expect(button).toHaveAccessibleName('更新主 Agent')
+        expect(button).toHaveClass('border', 'bg-blue-600', 'text-white')
+    })
+
     it('does not offer handoff on ordinary sessions', () => {
         setup(false)
-        expect(screen.queryByRole('button', { name: 'Hand off' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Update main agent' })).toBeNull()
     })
 })

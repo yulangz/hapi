@@ -344,9 +344,9 @@ export default {
 
   // New session form
   'hamlet.handoff.incomplete': '交接未完成 · 重试',
-  'hamlet.handoff.start': '转接',
-  'hamlet.handoff.title': '转接主 Agent？',
-  'hamlet.handoff.body': '当前主 Agent 会先整理任务、笔记、已记录的密钥和子 Agent 分工。提交后将归档旧会话，由新的 gpt-6.3-astra 会话接手。请等转接完成后再发送新任务。',
+  'hamlet.handoff.start': '更新主 Agent',
+  'hamlet.handoff.title': '更新主 Agent？',
+  'hamlet.handoff.body': '当前助理会把任务、笔记、已记录的密钥和分工整理到工作目录中的临时文件。新助理将使用 gpt-6.3-astra 接手，核对完成后删除交接文件。旧会话会保留。',
   'hamlet.handoff.preparing': '整理中 · 取消',
   'hamlet.handoff.cancelTitle': '取消转接？',
   'hamlet.handoff.cancelBody': '旧主 Agent 会保留。已开始的整理可能继续，但本次交接文档不会生效。',
@@ -358,6 +358,7 @@ export default {
   'hamlet.input.message': 'Agent 来信',
   'hamlet.input.doorbell': 'Doorbell 事件',
   'hamlet.input.timer': '定时提醒',
+  'hamlet.input.handoff': '助理秘书交接',
   'hamlet.input.dream': '整理笔记',
   'newSession.hamletMain': '打开 Hamlet 主助理',
   'newSession.hamletTimezoneHint': '打开时保存浏览器时区。正在运行的 Agent 会在下次启动时采用新时区。',

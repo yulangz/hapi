@@ -86,7 +86,7 @@ export const hamletTools = {
 }
 export type HamletTool = keyof typeof hamletTools
 export const HamletChatSource = z.object({
-    kind: z.enum(['initial', 'message', 'doorbell', 'timer', 'dream']),
+    kind: z.enum(['initial', 'message', 'doorbell', 'timer', 'dream', 'handoff']),
     sender: z.string().nullable(),
     group: z.string().nullable(),
     images: z.array(z.object({ id: id, name: z.string(), mime: z.string(), caption: z.string().optional() })),

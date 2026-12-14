@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { handoffFile } from './handoff'
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AgentConfig, mainAgentDreamPrompt, mainAgentDreamSchedule, mainAgentPrompt } from '@hamlet/protocol/hamlet'
@@ -20,7 +21,7 @@ function child(parent: Agent | null, key: string, machine = 'hub') {
         key,
         AgentConfig.parse({
             machine_id: machine,
-            directory: '/workspace',
+            directory: dir,
             name: key,
             description: key,
             prompt: 'Start ' + key,
@@ -277,7 +278,11 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     expect(db.requestHandoff('default', main.id)).toEqual(job)
     const request = db.claim(main.id)!
     expect(request.events).toHaveLength(1)
-    expect(request.events[0].text).toContain(job.successor)
+    expect(request.events[0]).toMatchObject({ kind: 'handoff', relation: '系统', sender: 'system' })
+    expect(request.events[0].text).not.toContain(job.successor)
+    expect(request.events[0].text).not.toContain('message_to')
+    const file = handoffFile(job.successor)
+    expect(request.events[0].text).toContain(file)
     expect(request.events[0].text).toContain('已记录的密钥也要交接。')
     db.send(worker, { target: { agent_id: main.id }, text: 'during', images: [] })
     const destination = { agent_id: job.successor }
@@ -285,7 +290,12 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     expect(() => db.send(worker, { target: destination, text, images: [] })).toThrow()
     expect(() => db.send(main, { target: destination, text: ' ', images: [] })).toThrow()
     expect(db.authenticate(main.token)?.id).toBe(main.id)
-    db.send(main, { target: destination, text, images: [] })
+    expect(() => db.send(main, { target: destination, text, images: [] })).toThrow()
+    writeFileSync(join(dir, file), text)
+    db.ack(main.id, 'unrelated-batch')
+    expect(db.authenticate(main.token)).toBeTruthy()
+    expect(db.ack(main.id, request.id)).toBe(job.successor)
+    expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600)
     expect(db.authenticate(main.token)).toBeNull()
     expect(db.retiring()).toEqual([{ previous: main.id }])
     hub.close()
@@ -294,7 +304,7 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     const next = resumed.agent(job.successor)!
     expect(next.parent_id).toBeNull()
     expect(child(null, 'main').id).toBe(next.id)
-    expect(JSON.parse(next.launch_config)).toMatchObject({ directory: '/workspace', model: 'gpt-6.3-astra' })
+    expect(JSON.parse(next.launch_config)).toMatchObject({ directory: dir, model: 'gpt-6.3-astra' })
     expect(resumed.agent(worker.id)?.parent_id).toBe(next.id)
     expect(resumed.members(next, group.id).map(a => a.agent_id)).toContain(next.id)
     expect(resumed.doorbells(next.id)).toMatchObject([{ id: bell.id }])
@@ -304,7 +314,9 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     const first = resumed.claim(next.id)!
     expect(first.events).toHaveLength(1)
     expect(first.events[0].text.startsWith(`${mainAgentPrompt}\n\n你是接任的助理秘书`)).toBe(true)
-    expect(first.events[0].text.endsWith(`## 前任助理秘书的交接文档\n${text}`)).toBe(true)
+    expect(first.events[0].text).toContain(file)
+    expect(first.events[0].text).toContain('确认交接完成后只删除这份临时交接文档')
+    expect(first.events[0].text).not.toContain(text)
     expect(resumed.claim(next.id)).toEqual(first)
     resumed.ack(next.id, 'wrong')
     expect(resumed.handoff('default', main.id)?.received).toBe(0)
@@ -357,4 +369,35 @@ test('a preparation turn without a document can be retried without losing the ol
     expect(db.authenticate(main.token)).toEqual(main)
     expect(db.requestHandoff('default', main.id).successor).not.toBe(job.successor)
     expect(db.claim(main.id)?.events).toHaveLength(1)
+})
+
+test('cancelled, empty and symlinked files cannot promote a successor', () => {
+    const db = hub.hamlet
+    const cancelled = db.requestHandoff('default', main.id)
+    const batch = db.claim(main.id)!
+    db.cancelHandoff('default', main.id)
+    const stale = join(dir, handoffFile(cancelled.successor))
+    writeFileSync(stale, 'cancelled')
+    db.ack(main.id, batch.id)
+    for (const invalid of ['empty', 'link']) {
+        const job = db.requestHandoff('default', main.id)
+        const path = join(dir, handoffFile(job.successor))
+        if (invalid === 'empty') writeFileSync(path, '  ')
+        else symlinkSync(stale, path)
+        ready(main)
+        expect(db.handoff('default', main.id)?.incomplete).toBe(1)
+        expect(db.authenticate(main.token)).toEqual(main)
+        expect(db.agent(job.successor)).toBeNull()
+    }
+})
+
+test('a new queued user request during preparation keeps the current assistant in charge', () => {
+    hub.sessions.getOrCreateSession('hamlet:' + main.id, {}, null, 'default', undefined, undefined, undefined, main.id)
+    const job = hub.hamlet.requestHandoff('default', main.id)
+    const request = hub.hamlet.claim(main.id)!
+    writeFileSync(join(dir, handoffFile(job.successor)), 'ready')
+    hub.messages.addMessage(main.id, { role: 'user', content: { type: 'text', text: 'wait' } }, 'queued')
+    expect(hub.hamlet.ack(main.id, request.id)).toBeNull()
+    expect(hub.hamlet.handoff('default', main.id)?.incomplete).toBe(1)
+    expect(hub.hamlet.authenticate(main.token)).toEqual(main)
 })
