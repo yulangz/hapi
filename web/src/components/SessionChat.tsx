@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { MarkdownFileContext } from '@/lib/markdown-file-context'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
@@ -720,6 +721,7 @@ function SessionChatInner(props: SessionChatProps) {
     const scratchlist = useHubScratchlist(props.session.id, props.api)
     const queryClient = useQueryClient()
     const { sessions: allSessions } = useSessions(props.api)
+    const fileContext = useMemo(() => ({ sessions: allSessions }), [allSessions])
     const resolveSessionMentionTooltip = useCallback((id: string, title: string) => {
         const hit = allSessions.find((s) => s.id === id) ?? null
         if (!hit) {
@@ -1907,42 +1909,44 @@ function SessionChatInner(props: SessionChatProps) {
                         )}
                         <div className={(terminalVisible && canViewAgentTerminal) ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
 
-                    <HappyThread
-                        // Key with prefix: different components under the same session
-                        // (thread, scratchlist, composer) must have distinct keys to avoid
-                        // React reconciliation issues when switching sessions rapidly.
-                        // Without prefixes, React may reuse the wrong component's DOM/localStorage.
-                        key={`thread-${props.session.id}`}
-                        api={props.api}
-                        session={props.session}
-                        serviceTier={effectiveCodexServiceTier}
-                        sessionId={props.session.id}
-                        metadata={props.session.metadata}
-                        disabled={sessionInactive}
-                        onRefresh={props.onRefresh}
-                        onRetryMessage={props.onRetryMessage}
-                        onContinuePlan={() => focusComposerRef.current?.()}
-                        historyActionPending={historyActionPending}
-                        onForkConversation={controlledByUser ? undefined : onForkConversation}
-                        onRewindConversation={controlledByUser ? undefined : onRewindConversation}
-                        isLatestCompletedBoundary={isLatestCompletedBoundary}
-                        onViewModeChange={props.onViewModeChange}
-                        isSyncingTail={props.isSyncingTail}
-                        messagesWarning={props.messagesWarning}
-                        hasMoreMessages={props.hasMoreMessages}
-                        isLoadingMoreMessages={props.isLoadingMoreMessages}
-                        onLoadMore={props.onLoadMore}
-                        onCancelLoadMore={props.onCancelLoadMore}
-                        unseenCount={unseenCount}
-                        rawMessagesCount={visibleMessages.length}
-                        normalizedMessagesCount={normalizedMessages.length}
-                        messagesVersion={props.messagesVersion}
-                        historyVersion={props.historyVersion}
-                        forceScrollToken={forceScrollToken}
-                        outlineOpen={outlineOpen}
-                        outlineItems={outlineItems}
-                        onOutlineOpenChange={setOutlineOpen}
-                    />
+                    <MarkdownFileContext.Provider value={fileContext}>
+                        <HappyThread
+                            // Key with prefix: different components under the same session
+                            // (thread, scratchlist, composer) must have distinct keys to avoid
+                            // React reconciliation issues when switching sessions rapidly.
+                            // Without prefixes, React may reuse the wrong component's DOM/localStorage.
+                            key={`thread-${props.session.id}`}
+                            api={props.api}
+                            session={props.session}
+                            serviceTier={effectiveCodexServiceTier}
+                            sessionId={props.session.id}
+                            metadata={props.session.metadata}
+                            disabled={sessionInactive}
+                            onRefresh={props.onRefresh}
+                            onRetryMessage={props.onRetryMessage}
+                            onContinuePlan={() => focusComposerRef.current?.()}
+                            historyActionPending={historyActionPending}
+                            onForkConversation={controlledByUser ? undefined : onForkConversation}
+                            onRewindConversation={controlledByUser ? undefined : onRewindConversation}
+                            isLatestCompletedBoundary={isLatestCompletedBoundary}
+                            onViewModeChange={props.onViewModeChange}
+                            isSyncingTail={props.isSyncingTail}
+                            messagesWarning={props.messagesWarning}
+                            hasMoreMessages={props.hasMoreMessages}
+                            isLoadingMoreMessages={props.isLoadingMoreMessages}
+                            onLoadMore={props.onLoadMore}
+                            onCancelLoadMore={props.onCancelLoadMore}
+                            unseenCount={unseenCount}
+                            rawMessagesCount={visibleMessages.length}
+                            normalizedMessagesCount={normalizedMessages.length}
+                            messagesVersion={props.messagesVersion}
+                            historyVersion={props.historyVersion}
+                            forceScrollToken={forceScrollToken}
+                            outlineOpen={outlineOpen}
+                            outlineItems={outlineItems}
+                            onOutlineOpenChange={setOutlineOpen}
+                        />
+                    </MarkdownFileContext.Provider>
                     </div>
 
                     <div className={outlineOpen ? 'max-sm:hidden' : undefined}>

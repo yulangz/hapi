@@ -6,11 +6,11 @@
  * known in-app routes stay navigable; everything else path-like is inert text.
  */
 
-import { COMMON_FILE_EXTENSIONS } from '@/lib/remark-file-path-links'
+import type { FileSession } from '@/lib/markdown-file-context'
 
 export type MarkdownHrefDecision =
     | { action: 'navigate' }
-    | { action: 'file'; path: string }
+    | { action: 'file'; path: string; sessionId?: string }
     | { action: 'inert' }
 
 const STATIC_SPA_PATHS = new Set([
@@ -54,12 +54,10 @@ function isWindowsAbsolutePath(value: string): boolean {
     return /^[A-Za-z]:[\\/]/.test(value)
 }
 
-export function hasKnownFileExtension(value: string): boolean {
-    const path = stripLineSuffix(value).toLowerCase()
-    const dot = path.lastIndexOf('.')
-    if (dot < 0 || dot === path.length - 1) return false
-    const ext = path.slice(dot + 1)
-    return COMMON_FILE_EXTENSIONS.has(ext)
+// Explicit Markdown links already signal intent. Only prose autolinks need
+// the conservative extension list in remark-file-path-links.
+export function hasFileExtension(path: string): boolean {
+    return /\.[^./\\:\s]+$/.test(stripLineSuffix(path))
 }
 
 export function isKnownSpaHref(
@@ -145,31 +143,48 @@ export function isWithinWorkspace(absPath: string, workspacePath: string): boole
     return comparableTarget === comparableRoot || comparableTarget.startsWith(`${comparableRoot}/`)
 }
 
-function isRepoRelativeCandidate(path: string): boolean {
-    if (path.includes('://')) return false
-    if (path.startsWith('/') || path.startsWith('~/') || path === '~') return false
-    if (path.startsWith('../') || path.includes('/../')) return false
-    // Drive-qualified paths need workspace containment — never treat as relative.
-    if (isWindowsAbsolutePath(path)) return false
-    return hasKnownFileExtension(path)
+type LinkOptions = {
+    workspacePath?: string | null
+    sourceFile?: string
+    machineId?: string
+    sessions?: readonly FileSession[]
 }
 
-function looksPathLike(path: string): boolean {
-    if (!path) return false
-    if (path === '~' || path.startsWith('~/') || path.startsWith('./') || path.startsWith('../')) return true
-    if (path.startsWith('/') || isWindowsAbsolutePath(path)) return true
-    if (path.includes('/') || path.includes('\\')) return true
-    return hasKnownFileExtension(path)
+// Never send an escaping path to the current session. A sibling directory
+// may already be accessible through another session on this same machine.
+function resolveRelativeFile(path: string, options: LinkOptions): MarkdownHrefDecision {
+    const source = options.sourceFile?.replaceAll('\\', '/') ?? ''
+    const relative = source.slice(0, source.lastIndexOf('/') + 1) + path.replaceAll('\\', '/')
+    const absolute = relative.startsWith('/') || isWindowsAbsolutePath(relative)
+    if (!absolute && !relative.split('/').includes('..')) {
+        const target = source ? resolveLexicalPath(relative) : relative
+        return target ? { action: 'file', path: target } : { action: 'inert' }
+    }
+    const root = options.workspacePath
+    if (!root) return { action: 'inert' }
+    const target = resolveLexicalPath(absolute ? relative : root + '/' + relative)
+    if (!target) return { action: 'inert' }
+    if (isWithinWorkspace(target, root)) return { action: 'file', path: target }
+    if (!options.machineId) return { action: 'inert' }
+
+    let covering: { id: string; root: string } | undefined
+    for (const { active, metadata, id } of options.sessions ?? []) {
+        if (!active || !metadata?.path || metadata.machineId !== options.machineId) continue
+        if (isWithinWorkspace(target, metadata.path) && (!covering || metadata.path.length > covering.root.length)) {
+            covering = { id, root: metadata.path }
+        }
+    }
+    return covering ? { action: 'file', path: target, sessionId: covering.id } : { action: 'inert' }
 }
 
 /**
  * Classify a scheme-less markdown href for the chat <A> renderer.
  *
- * @param workspacePath session metadata.path when available (enables ~/ expansion + containment)
+ * Resolve against the source note or the chat workspace, when available.
  */
 export function classifyNoSchemeHref(
     href: string,
-    options: { workspacePath?: string | null } = {}
+    options: LinkOptions = {}
 ): MarkdownHrefDecision {
     const trimmed = href.trim()
     if (!trimmed) return { action: 'inert' }
@@ -188,40 +203,18 @@ export function classifyNoSchemeHref(
         return { action: 'inert' }
     }
     const path = stripLineSuffix(decodedPath)
-    const workspacePath = options.workspacePath ?? null
-
-    if (isRepoRelativeCandidate(path)) {
-        return { action: 'file', path }
+    if (!hasFileExtension(path) || path.includes('\0') || path.startsWith('\\') || path.startsWith('//')) {
+        return { action: 'inert' }
+    }
+    const windows = isWindowsAbsolutePath(path)
+    if ((windows ? path.slice(2) : path).includes(':')) return { action: 'inert' }
+    if (!windows && !path.startsWith('/') && !path.startsWith('~/')) {
+        return resolveRelativeFile(path, options)
     }
 
-    // Absolute / tilde targets need workspace metadata so we can fail closed on
-    // out-of-tree paths (remark deliberately does not rewrite POSIX abs).
-    if (isWindowsAbsolutePath(path) && hasKnownFileExtension(path)) {
-        if (!workspacePath || !isWithinWorkspace(path, workspacePath)) {
-            return { action: 'inert' }
-        }
-        return { action: 'file', path }
-    }
-
-    if (path.startsWith('/') && hasKnownFileExtension(path)) {
-        if (!workspacePath || !isWithinWorkspace(path, workspacePath)) {
-            return { action: 'inert' }
-        }
-        return { action: 'file', path }
-    }
-
-    if (path.startsWith('~/') || path === '~') {
-        if (!hasKnownFileExtension(path)) return { action: 'inert' }
-        const expanded = expandTildePath(path, workspacePath)
-        if (!expanded) return { action: 'inert' }
-        if (!workspacePath || !isWithinWorkspace(expanded, workspacePath)) {
-            return { action: 'inert' }
-        }
-        return { action: 'file', path: expanded }
-    }
-
-    if (looksPathLike(path)) return { action: 'inert' }
-
-    // Non-path leftovers (rare bare tokens) — do not invent SPA routes.
-    return { action: 'inert' }
+    const root = options.workspacePath
+    const expanded = path.startsWith('~/') ? expandTildePath(path, root) : path
+    const target = expanded && resolveLexicalPath(expanded)
+    if (!root || !target || !isWithinWorkspace(target, root)) return { action: 'inert' }
+    return { action: 'file', path: target }
 }

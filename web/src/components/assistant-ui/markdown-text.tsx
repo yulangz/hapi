@@ -28,7 +28,8 @@ import { CopyIcon, CheckIcon, WrapIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 import { useOptionalHappyChatContext } from '@/components/AssistantChat/context'
 import { decodeFilePathCandidateHref, decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
-import { classifyNoSchemeHref, hasKnownFileExtension, splitHrefMeta } from '@/lib/markdown-href-policy'
+import { MarkdownFileContext } from '@/lib/markdown-file-context'
+import { classifyNoSchemeHref, hasFileExtension, splitHrefMeta } from '@/lib/markdown-href-policy'
 import { remarkSessionPathLinks } from '@/lib/remark-session-path-links'
 import { buildSessionReferencePath, parseSessionPathHref } from '@/lib/sessionReference'
 import { UriConfirmDialog } from '@/components/UriConfirmDialog'
@@ -658,7 +659,7 @@ function InertMarkdownHref(props: { href: string; children?: ReactNode; classNam
     )
     let path: string
     try { path = decodeURIComponent(splitHrefMeta(props.href).path) } catch { return label }
-    const looksLikeLocalPath = hasKnownFileExtension(path) || /[\\/]/.test(path)
+    const looksLikeLocalPath = hasFileExtension(path) || /[\\/]/.test(path)
     if (!path.startsWith('//') && (!hasScheme(path) || /^[A-Za-z]:[\\/]/.test(path)) && looksLikeLocalPath) {
         return <FilePathDetails path={path} copyLabel><span className="aui-md-a-inert" title={props.href}>{props.children}</span></FilePathDetails>
     }
@@ -667,6 +668,7 @@ function InertMarkdownHref(props: { href: string; children?: ReactNode; classNam
 
 function A(props: ComponentPropsWithoutRef<'a'>) {
     const chat = useOptionalHappyChatContext()
+    const files = useContext(MarkdownFileContext)
     // useContext must be called unconditionally before any early return so that
     // the Rules of Hooks are satisfied regardless of whether `filePath` is set.
     // isAllowed comes exclusively from the shared context. Every call site
@@ -730,14 +732,22 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     })()
 
     if (windowsPathFromHref || (href && !hasScheme(href))) {
+        const source = files?.source
+        const sessionId = source?.sessionId ?? chat?.sessionId
+        const metadata = source
+            ? files?.sessions.find(session => session.id === source.sessionId)?.metadata
+            : chat?.metadata
         const decision = classifyNoSchemeHref(windowsPathFromHref ?? href!, {
-            workspacePath: chat?.metadata?.path ?? null,
+            workspacePath: metadata?.path,
+            machineId: metadata?.machineId,
+            sessions: files?.sessions,
+            sourceFile: source?.path,
         })
         if (decision.action === 'file') {
-            if (!chat) {
+            if (!sessionId) {
                 return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
             }
-            return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
+            return <FilePathAnchor {...props} filePath={decision.path} sessionId={decision.sessionId ?? sessionId} />
         }
         if (decision.action === 'inert') {
             return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>

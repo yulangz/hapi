@@ -214,7 +214,7 @@ function linkInlineCodeNode(node: MarkdownNode): MarkdownNode | null {
 function rewriteFileLinkNode(node: MarkdownNode): void {
     if (node.type !== 'link') return
     const url = node.url
-    if (!url) return
+    if (!url || url.includes('%')) return // Decode once in the workspace-aware renderer.
     if (url.startsWith(FILE_PATH_HREF_PREFIX)) return
 
     // Strip #fragment / ?query so `file.md#section` can still rewrite.
@@ -239,7 +239,7 @@ function rewriteFileLinkNode(node: MarkdownNode): void {
     if (target.startsWith('/') && !target.startsWith('//')) return
     if (target.includes(':')) return
 
-    if (!shouldLinkPath(target)) return
+    if (target.includes('\\') || !shouldLinkPath(target)) return
 
     node.url = createFileHref(target)
 }

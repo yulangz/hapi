@@ -6,13 +6,16 @@ import { formatFileMetadata } from '@/lib/file-metadata'
 import { encodeBase64 } from '@/lib/utils'
 import FilePage from './file'
 
+const download = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/file-download', () => ({ downloadBase64File: download }))
+
 const goBackMock = vi.fn()
 const copyMock = vi.hoisted(() => vi.fn())
 
 const sampleMarkdown = '# Heading\n\n| Col A | Col B |\n| --- | --- |\n| one | two |'
 const filePath = 'docs/README.md'
-const encodedPath = encodeBase64(filePath)
-const encodedContent = encodeBase64(sampleMarkdown)
+let encodedPath = encodeBase64(filePath)
+let encodedContent = encodeBase64(sampleMarkdown)
 const fileSize = 1024
 const fileModified = 1_784_175_060_000
 
@@ -27,6 +30,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
         api: {
+            getSessions: vi.fn(async () => ({ sessions: [] })),
             getGitDiffFile: vi.fn(async () => ({ success: true, stdout: '' })),
             readSessionFile: vi.fn(async () => ({
                 success: true,
@@ -78,8 +82,20 @@ function renderWithProviders() {
 describe('FilePage markdown preview', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+        encodedPath = encodeBase64(filePath)
+        encodedContent = encodeBase64(sampleMarkdown)
         window.localStorage.clear()
         window.sessionStorage.clear()
+    })
+
+    it('offers the original ZIP bytes for download without rendering them as text', async () => {
+        encodedPath = encodeBase64('data/notes.zip')
+        encodedContent = btoa('PK\x03\x04\0\xff')
+        renderWithProviders()
+        expect(await screen.findByText(/looks like a binary file/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Download file' }))
+        expect(download).toHaveBeenCalledWith('notes.zip', encodedContent, null)
+        expect(screen.queryByRole('code')).not.toBeInTheDocument()
     })
 
     it('renders markdown preview by default and toggles to source', async () => {
