@@ -11,7 +11,8 @@ import type { RawJSONLines } from '@/claude/types'
 
 const ioMock = vi.hoisted(() => vi.fn())
 
-vi.mock('socket.io-client', () => ({
+vi.mock('socket.io-client', async importOriginal => ({
+    ...await importOriginal<typeof import('socket.io-client')>(),
     io: ioMock
 }))
 

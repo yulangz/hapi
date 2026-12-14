@@ -8,6 +8,7 @@
  * Callers must not invent parallel auth or arbitrary hosts.
  */
 
+import { hubAxiosOptions } from '@/api/hubProxy'
 import axios, { type AxiosInstance } from 'axios'
 import { extractAssistantPlainText, isObject } from '@hamlet/protocol'
 import { normalizeSessionIdPrefix } from '@hamlet/protocol/sessionCitation'
@@ -132,6 +133,7 @@ async function exchangeJwt(
             `${apiUrl}/api/auth`,
             { accessToken },
             {
+                ...hubAxiosOptions(apiUrl),
                 headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
                 timeout: 10_000,
                 validateStatus: () => true
@@ -207,6 +209,7 @@ async function listSessions(
     const response = await http.get(
         `${apiUrl}/api/sessions`,
         {
+            ...hubAxiosOptions(apiUrl),
             headers: authHeaders(jwt),
             // Omit params when unbounded so ping/inspect keep full-namespace resolution.
             ...(Object.keys(params).length > 0 ? { params } : {}),
@@ -244,6 +247,7 @@ async function getSession(
     const response = await http.get(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
         {
+            ...hubAxiosOptions(apiUrl),
             headers: authHeaders(jwt),
             timeout: 10_000,
             validateStatus: () => true
@@ -268,6 +272,7 @@ async function resumeSession(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/resume`,
         {},
         {
+            ...hubAxiosOptions(apiUrl),
             headers: authHeaders(jwt),
             timeout: 30_000,
             validateStatus: () => true
@@ -351,6 +356,7 @@ async function sendMessage(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         { text: message },
         {
+            ...hubAxiosOptions(apiUrl),
             headers: authHeaders(jwt),
             timeout: 30_000,
             validateStatus: () => true
@@ -630,6 +636,7 @@ async function fetchSessionMessages(
     const response = await http.get(
         `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
         {
+            ...hubAxiosOptions(apiUrl),
             headers: authHeaders(jwt),
             params: { limit },
             timeout: 20_000,

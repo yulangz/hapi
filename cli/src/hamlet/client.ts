@@ -1,3 +1,4 @@
+import { hubFetch } from '@/api/hubProxy'
 import { basename, join, resolve } from 'node:path'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -91,7 +92,7 @@ export class HamletClient {
     async fetch(path: string, init: RequestInit = {}) {
         const headers = new Headers(init.headers)
         headers.set('Authorization', 'Bearer ' + this.token)
-        const res = await fetch(configuration.apiUrl + '/hamlet/' + path, { ...init, headers })
+        const res = await hubFetch(configuration.apiUrl + '/hamlet/' + path, { ...init, headers })
         if (!res.ok) throw new Error((await res.text()).slice(0, 1000))
         return res
     }

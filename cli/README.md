@@ -201,6 +201,7 @@ controls for DSH.
 ### Optional
 
 - `HAMLET_API_URL` - Hub base URL (default: http://localhost:3006; also configurable as `apiUrl` in settings).
+- `HAMLET_PROXY` - Proxy for CLI and runner Hub requests, including Socket.IO connections and reconnects. Example: `HAMLET_PROXY=socks5h://127.0.0.1:1080 hamlet runner start`. HTTP(S) proxies must support CONNECT. Both `socks5://` and `socks5h://` send the destination hostname to the proxy. Without this override, HTTPS Hubs use `HTTPS_PROXY`, then `HTTP_PROXY`, then `ALL_PROXY`. HTTP Hubs skip `HTTPS_PROXY`. Lowercase variants of the standard variables take precedence. Loopback and `NO_PROXY` hosts bypass the proxy. Proxy failures do not trigger direct retries. Restart existing sessions to pick up changes.
 - `HAMLET_HOME` - Config/data directory (default: ~/.hamlet).
 - `HAMLET_EXPERIMENTAL` - Enable experimental features (true/1/yes).
 - `HAMLET_EXTRA_HEADERS_JSON` - JSON object of extra headers to send on CLI → hub requests, e.g. `{"Cookie":"CF_Authorization=..."}`. Can also be set as the `extraHeaders` object in `~/.hamlet/settings.json` (environment variable wins).

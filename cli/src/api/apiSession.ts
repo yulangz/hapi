@@ -1,4 +1,5 @@
 type QueueCancelResult = boolean | 'in-flight' | 'indeterminate' | 'consumed'
+import { hubAxiosOptions, hubTransports } from '@/api/hubProxy'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { io, type Socket } from 'socket.io-client'
@@ -314,7 +315,7 @@ export class ApiSessionClient extends EventEmitter {
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
-            transports: ['websocket'],
+            transports: hubTransports(configuration.apiUrl),
             autoConnect: false,
             ...buildSocketIoExtraHeaderOptions()
         })
@@ -839,6 +840,7 @@ export class ApiSessionClient extends EventEmitter {
                     `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(this.sessionId)}/messages`,
                     {
                         params: { afterSeq: cursor, limit },
+                        ...hubAxiosOptions(configuration.apiUrl),
                         headers: buildHubRequestHeaders({
                             Authorization: `Bearer ${this.token}`,
                             'Content-Type': 'application/json'

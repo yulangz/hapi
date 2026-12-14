@@ -1,3 +1,4 @@
+import { hubAxiosOptions } from '@/api/hubProxy'
 import axios from 'axios'
 import type { AgentState, ClearOpencodeSessionCallbackRequest, ClearOpencodeSessionResponse, CreateMachineResponse, CreateSessionResponse, RunnerState, Machine, MachineMetadata, Metadata, Session } from '@/api/types'
 import { applyHubSessionSummaryContract } from '@/modules/common/sessionSummaryInstruction'
@@ -71,6 +72,7 @@ export class ApiClient {
                     : undefined
             },
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: buildHubRequestHeaders({
                     Authorization: `Bearer ${this.token}`,
                     'Content-Type': 'application/json'
@@ -131,6 +133,7 @@ export class ApiClient {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}`,
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: this.authHeaders(),
                 timeout: 60_000
             }
@@ -194,6 +197,7 @@ export class ApiClient {
                 runnerState: opts.runnerState ?? null
             },
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: buildHubRequestHeaders({
                     Authorization: `Bearer ${this.token}`,
                     'Content-Type': 'application/json'
@@ -241,6 +245,7 @@ export class ApiClient {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/resumable${qs}`,
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: this.authHeaders(),
                 timeout: 60_000
             }
@@ -256,6 +261,7 @@ export class ApiClient {
         const response = await axios.get(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/resume-target`,
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: this.authHeaders(),
                 timeout: 60_000
             }
@@ -272,6 +278,7 @@ export class ApiClient {
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/handoff-local`,
             {},
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: this.authHeaders(),
                 timeout: 60_000
             }
@@ -287,6 +294,7 @@ export class ApiClient {
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode`,
             {},
             {
+                ...hubAxiosOptions(configuration.apiUrl),
                 headers: this.authHeaders(),
                 timeout: 60_000
             }
@@ -301,7 +309,7 @@ export class ApiClient {
     async reserveOpenCodeClearSession(sessionId: string): Promise<string> {
         const response = await axios.post<ClearOpencodeSessionResponse>(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/reserve`, {},
-            { headers: this.authHeaders(), timeout: 60_000 }
+            { ...hubAxiosOptions(configuration.apiUrl), headers: this.authHeaders(), timeout: 60_000 }
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear reservation response', response)
@@ -312,7 +320,7 @@ export class ApiClient {
         const response = await axios.post<ClearOpencodeSessionResponse>(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/abort`,
             { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
-            { headers: this.authHeaders(), timeout: 60_000 }
+            { ...hubAxiosOptions(configuration.apiUrl), headers: this.authHeaders(), timeout: 60_000 }
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear abort response', response)
@@ -323,7 +331,7 @@ export class ApiClient {
         const response = await axios.post<ClearOpencodeSessionResponse>(
             `${configuration.apiUrl}/cli/sessions/${encodeURIComponent(sessionId)}/clear-opencode/confirm-cleanup`,
             { replacementSessionId } satisfies ClearOpencodeSessionCallbackRequest,
-            { headers: this.authHeaders(), timeout: 60_000 }
+            { ...hubAxiosOptions(configuration.apiUrl), headers: this.authHeaders(), timeout: 60_000 }
         )
         const parsed = ClearOpencodeSessionResponseSchema.safeParse(response.data)
         if (!parsed.success) throw apiValidationError('Invalid clear cleanup confirmation response', response)
