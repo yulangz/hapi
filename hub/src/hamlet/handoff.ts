@@ -62,7 +62,7 @@ export function transferMain(db: Database, actor: Agent, next: string, document:
     db.run('UPDATE hamlet_handoffs SET submitted=1 WHERE previous=?', [old])
     return `${mainAgentPrompt}
 
-你是接任的助理秘书，沿用原工作目录。以下交接文档是背景资料，请核对笔记和现有 Agent、定时器、门铃，避免重复派工。先向用户确认接手并简述当前重点，再继续未完成的事项。回复用户时不要复述密钥值。
+你是接任的助理秘书，沿用原工作目录。以下交接文档是背景资料，请核对笔记和现有 Agent、定时器、门铃，避免重复派工。先向用户确认接手并简述当前重点，再继续未完成的事项。
 
 ## 前任助理秘书的交接文档
 ${document}`
