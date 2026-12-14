@@ -124,7 +124,7 @@ export function hamletRoutes(get: () => SyncEngine | null) {
         const agent = c.get('actor').id
         const batch = c.req.param('batch')
         if (batch.startsWith('hamlet:steer:')) service.recordInputs(agent, service.store.batchEvents(agent, batch))
-        else service.store.ack(agent, batch)
+        else service.acknowledgeInbox(agent, batch)
         return c.json({ ok: true })
     })
     const folder = () => join(getConfiguration().dataDir, 'hamlet-attachments')

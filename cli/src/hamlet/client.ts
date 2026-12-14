@@ -62,7 +62,9 @@ export function eventHeader(e: HamletBatch['events'][number], steer: boolean, ti
     if (e.kind === 'initial' && e.relation === '系统') return ''
     const time = formatTime(e.due_at ?? e.created_at, timezone)
     const fields: (string | false | null | undefined)[] = []
-    if (e.kind === 'dream') {
+    if (e.kind === 'handoff') {
+        fields.push('类型：助理秘书交接', '时间：' + time)
+    } else if (e.kind === 'dream') {
         fields.push('类型：整理笔记（每日定时提醒）', '时间：' + time)
     } else if (e.kind === 'timer') {
         fields.push('类型：提醒（你自己设的 timer）', 'timer_id：' + e.sender, '计划时间：' + time)

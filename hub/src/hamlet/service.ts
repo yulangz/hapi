@@ -36,6 +36,11 @@ export class HamletService {
         await this.wake(agent)
         return this.store.card(agent.id)
     }
+    acknowledgeInbox(agent: string, batch: string) {
+        if (this.store.ack(agent, batch)) {
+            this.engine.handleRealtimeEvent({ type: 'session-updated', sessionId: agent })
+        }
+    }
     claimInbox(agent: string) {
         const batch = this.store.claim(agent)
         if (batch) this.recordInputs(agent, batch.events)
@@ -261,14 +266,8 @@ export class HamletService {
             case 'group_delete':
                 db.deleteGroup(actor, hamletTools.group_delete.parse(input).group_id)
                 break
-            case 'message_to': {
-                const result = db.send(actor, hamletTools.message_to.parse(input))
-                if ('agent_id' in result) {
-                    this.engine.handleRealtimeEvent({ type: 'session-updated', sessionId: actor.id })
-                    // The normal durable inbox worker starts the new session and retries offline machines.
-                }
-                return result
-            }
+            case 'message_to':
+                return db.send(actor, hamletTools.message_to.parse(input))
             case 'notify_user':
                 return this.notifyUser(actor, input)
             case 'timer_create': {

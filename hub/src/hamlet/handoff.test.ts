@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { handoffFile } from './handoff'
 import { expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import { AgentConfig } from '@hamlet/protocol/hamlet'
@@ -8,10 +12,11 @@ import type { WebAppEnv } from '../web/middleware/auth'
 import { hamletOwnerRoutes, hamletRoutes } from './routes'
 
 it('authorizes the owner, archives without deleting history and waits for the successor receipt', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'hamlet-handoff-'))
     const store = new Store(':memory:')
     store.machines.getOrCreateMachine('machine', {}, null, 'alpha')
     const root = store.hamlet.register('alpha', null, 'main', AgentConfig.parse({
-        machine_id: 'machine', directory: '/work', name: 'secretary', description: 'main', prompt: 'original',
+        machine_id: 'machine', directory, name: 'secretary', description: 'main', prompt: 'original',
     }))
     const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
     const app = new Hono<WebAppEnv>()
@@ -28,7 +33,7 @@ it('authorizes the owner, archives without deleting history and waits for the su
         body: JSON.stringify(body),
     })
     try {
-        engine.getOrCreateSession('hamlet:' + root.id, { path: '/work', host: 'host', hamletAgent: true },
+        engine.getOrCreateSession('hamlet:' + root.id, { path: directory, host: 'host', hamletAgent: true },
             null, 'alpha', undefined, undefined, undefined, root.id)
         const initial = engine.hamlet.claimInbox(root.id)!
         store.hamlet.ack(root.id, initial.id)
@@ -36,18 +41,16 @@ it('authorizes the owner, archives without deleting history and waits for the su
         expect((await app.request(path, { method: 'POST' })).status).toBe(200)
         expect(await (await app.request(path)).json()).toEqual({ state: 'preparing' })
         const job = store.hamlet.handoff('alpha', root.id)!
-        expect((await agent(root.token, 'inbox')).status).toBe(200)
-        const result = await agent(root.token, 'tool/message_to', {
-            target: { agent_id: job.successor }, text: 'Check release notes.',
-        })
-        expect(await result.json()).toEqual({ status: 'transferred', agent_id: job.successor })
+        const request = await (await agent(root.token, 'inbox')).json() as { id: string }
+        writeFileSync(join(directory, handoffFile(job.successor)), 'Check release notes.')
+        expect((await agent(root.token, 'ack/' + request.id)).status).toBe(200)
         expect(engine.getSession(root.id)?.hamletMain).toBeUndefined()
         expect(engine.getSession(root.id)?.hasConversationContent).toBe(true)
         expect((await agent(root.token, 'inbox')).status).toBe(401)
         expect((await app.request(path, { method: 'DELETE' })).status).toBe(400)
         expect(await (await app.request(path)).json()).toEqual({ state: 'delivering' })
         const next = store.hamlet.agent(job.successor)!
-        engine.getOrCreateSession('hamlet:' + next.id, { path: '/work', host: 'host', hamletAgent: true },
+        engine.getOrCreateSession('hamlet:' + next.id, { path: directory, host: 'host', hamletAgent: true },
             null, 'alpha', undefined, undefined, undefined, next.id)
         const batch = await (await agent(next.token, 'inbox')).json() as { id: string }
         expect(engine.getSession(next.id)?.hamletMain).toBe(true)
@@ -58,5 +61,6 @@ it('authorizes the owner, archives without deleting history and waits for the su
     } finally {
         engine.stop()
         store.close()
+        rmSync(directory, { recursive: true, force: true })
     }
 })
