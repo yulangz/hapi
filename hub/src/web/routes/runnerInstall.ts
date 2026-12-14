@@ -4,12 +4,14 @@ import { constantTimeEquals } from '../../utils/crypto'
 import { parseAccessToken } from '../../utils/accessToken'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
 import installer from '../../../scripts/runner/install.py' with { type: 'text' }
-
+import setup from '../../../scripts/runner/setup' with { type: 'text' }
 import launcher from '../../../scripts/runner/hamlet' with { type: 'text' }
 
 export function createRunnerInstallRoutes(directory: string, cliToken: string, jwtSecret: Uint8Array) {
     const routes = new Hono<WebAppEnv>()
     const authenticateSession = createAuthMiddleware(jwtSecret)
+    // Only the static token prompt is public. The installer and artifacts still require authentication.
+    routes.get('/setup', c => c.text(setup))
     routes.use('*', async (c, next) => {
         c.header('Cache-Control', 'private, no-store')
         const authorization = c.req.header('Authorization')

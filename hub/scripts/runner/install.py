@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the Hub's matching Hamlet Runner and verify that this machine is online."""
+"""Install a matching Hamlet Runner. With --system, leave startup to the user."""
 import argparse
 import filecmp
 import getpass
@@ -69,8 +69,44 @@ def link_commands(launcher, names):
         link.symlink_to(launcher)
 
 
+SYSTEM_BIN = Path('/usr/local/bin')
+RUNNER_COMMAND = """#!/bin/sh
+set -eu
+export HAMLET_HOME="${HAMLET_RUNNER_HOME:-$HOME/.local/share/hamlet-runner}"
+unset CLI_API_TOKEN HAMLET_API_URL
+unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
+export HAMLET_CLI_EXECUTABLE="${0%/*}/hamlet-runner-bin"
+if [ "${1:-}" = runner ]; then shift; fi
+case "${1:-}" in
+    --version|-v) exec "$HAMLET_CLI_EXECUTABLE" --version ;;
+    *) exec "$HAMLET_CLI_EXECUTABLE" runner "$@" ;;
+esac
+"""
+
+
+def install_system(stage):
+    # Elevate only the file installation. Settings and state belong to the invoking user.
+    wrapper = stage / 'command'
+    wrapper.write_text(RUNNER_COMMAND)
+    prefix = [] if os.geteuid() == 0 or os.access(SYSTEM_BIN, os.W_OK) else ['sudo']
+    env = os.environ.copy()
+    env.pop('CLI_API_TOKEN', None)
+
+    def run(*args):
+        subprocess.run([*prefix, *args], env=env, check=True)
+
+    if not SYSTEM_BIN.is_dir():
+        run('install', '-d', '-m', '755', str(SYSTEM_BIN))
+    for src, name in [(stage / 'hamlet-runner', 'hamlet-runner-bin'), (wrapper, 'hamlet-runner')]:
+        # Rename over a running executable instead of truncating it in place.
+        temp = SYSTEM_BIN / ('.' + name + '-' + os.urandom(8).hex())
+        run('install', '-m', '755', str(src), str(temp))
+        run('mv', '-f', str(temp), str(SYSTEM_BIN / name))
+
+
 def install():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--system', action='store_true', help='Install in /usr/local/bin without starting Runner')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--hub', help='HTTPS Hub URL or local tunnel URL')
     source.add_argument('--ssh', help='SSH login for the Hamlet Hub host')
@@ -82,9 +118,11 @@ def install():
     origin = urlsplit(url)
     if not (origin.scheme == 'https' or (origin.scheme == 'http' and (args.allow_http or origin.hostname in ('localhost', '127.0.0.1', '::1')))) or not origin.hostname or origin.username or origin.path or origin.query or origin.fragment:
         raise ValueError('Use an HTTPS Hub origin or a loopback tunnel')
-    if args.allow_http:
-        global http
+    global http
+    if args.allow_http or ssh or origin.hostname in ("localhost", "127.0.0.1", "::1"):
         http = build_opener(ProxyHandler({}), NoRedirect)
+    elif args.system and os.environ.get('HAMLET_PROXY'):
+        http = build_opener(ProxyHandler({'https': os.environ['HAMLET_PROXY']}), NoRedirect)
     system = platform.system().lower()
     arch = {'x86_64': 'x64', 'amd64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine().lower())
     if system not in ('darwin', 'linux') or not arch:
@@ -113,7 +151,8 @@ def install():
     asset = f'hamlet-runner-{system}-{arch}.gz'
     base = url + '/runner/' + asset
     binary = home / 'bin/hamlet-runner'
-    binary.parent.mkdir(mode=0o700, exist_ok=True)
+    if not args.system:
+        binary.parent.mkdir(mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=home) as temp:
         stage = Path(temp)
         with download(base + '.sha256') as response:
@@ -137,17 +176,23 @@ def install():
             bypass = ','.join(filter(None, (env.get('NO_PROXY') or env.get('no_proxy'), origin.hostname)))
             env.update(NO_PROXY=bypass, no_proxy=bypass)
         subprocess.run([str(stage / 'hamlet-runner'), '--version'], env=env, check=True, stdout=subprocess.DEVNULL)
-        launcher = home / 'bin/hamlet'
-        with download(url + '/runner/hamlet') as response:
-            (stage / 'hamlet').write_bytes(response.read())
-        (stage / 'hamlet').chmod(0o755)
-        os.replace(stage / 'hamlet', launcher)
-        if home == (Path.home() / '.local/share/hamlet-runner').resolve():
-            link_commands(launcher, ['hamlet', 'hamlet-runner'])
+        if args.system:
+            install_system(stage)
+        else:
+            launcher = home / 'bin/hamlet'
+            with download(url + '/runner/hamlet') as response:
+                (stage / 'hamlet').write_bytes(response.read())
+            (stage / 'hamlet').chmod(0o755)
+            os.replace(stage / 'hamlet', launcher)
+            if home == (Path.home() / '.local/share/hamlet-runner').resolve():
+                link_commands(launcher, ['hamlet', 'hamlet-runner'])
         config.update(apiUrl=url, cliApiToken=token)
         (stage / 'settings.json').write_text(json.dumps(config) + '\n')
         (stage / 'settings.json').chmod(0o600)
         os.replace(stage / 'settings.json', settings)
+        if args.system:
+            print(f'Installed. Start with: {SYSTEM_BIN}/hamlet-runner start')
+            return
         if not changed_url and binary.exists() and filecmp.cmp(binary, stage / 'hamlet-runner', shallow=False):
             machine = online(url, jwt, settings)
             if machine:
