@@ -393,3 +393,52 @@ describe('SessionHeader', () => {
         expect(await screen.findByText('Could not update pin: Network unavailable')).toBeInTheDocument()
     })
 })
+
+describe('main agent handoff', () => {
+    function setup(main: boolean) {
+        const client = new QueryClient()
+        const open = vi.fn()
+        let state = 'idle'
+        const mainHandoff = vi.fn(async (_id: string, method = 'GET') => {
+            if (method === 'POST') state = 'preparing'
+            if (method === 'DELETE') state = 'idle'
+            return { state }
+        })
+        render(
+            <QueryClientProvider client={client}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader session={baseSession({ hamletMain: main ? true : undefined })}
+                            onBack={vi.fn()} onSessionReopened={open} api={{ mainHandoff } as unknown as ApiClient} />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        return { open, client, mainHandoff }
+    }
+
+    it('confirms before requesting, allows cancellation and opens only the acknowledged successor', async () => {
+        const { open, client, mainHandoff } = setup(true)
+        const start = await screen.findByRole('button', { name: 'Hand off' })
+        await waitFor(() => expect(start).toBeEnabled())
+        fireEvent.click(start)
+        expect(mainHandoff).not.toHaveBeenCalledWith('session-1', 'POST')
+        fireEvent.click(await screen.findByRole('button', { name: 'Hand off' }))
+        const cancel = await screen.findByRole('button', { name: 'Preparing · Cancel' })
+        expect(mainHandoff).toHaveBeenCalledWith('session-1', 'POST')
+        fireEvent.click(cancel)
+        fireEvent.click(await screen.findByRole('button', { name: 'Confirm cancellation' }))
+        await waitFor(() => expect(mainHandoff).toHaveBeenCalledWith('session-1', 'DELETE'))
+        await screen.findByRole('button', { name: 'Hand off' })
+        client.setQueryData(['main-handoff', 'session-1'], { state: 'delivering' })
+        expect(await screen.findByRole('button', { name: 'Awaiting receipt…' })).toBeDisabled()
+        client.setQueryData(['main-handoff', 'session-1'], { state: 'received', agent_id: 'successor' })
+        fireEvent.click(await screen.findByRole('button', { name: 'Open new main agent' }))
+        expect(open).toHaveBeenCalledWith('successor')
+    })
+
+    it('does not offer handoff on ordinary sessions', () => {
+        setup(false)
+        expect(screen.queryByRole('button', { name: 'Hand off' })).toBeNull()
+    })
+})

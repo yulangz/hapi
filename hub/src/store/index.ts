@@ -1,3 +1,4 @@
+import { handoffSchema } from '../hamlet/handoff'
 import { HamletStore } from '../hamlet/store'
 import { hamletColumnMigrations, hamletSchema } from '../hamlet/schema'
 import { Database } from 'bun:sqlite'
@@ -112,6 +113,7 @@ export class Store {
         this.db.exec('PRAGMA foreign_keys = ON')
         this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
+        this.db.exec(handoffSchema)
         // Latest-page hydration asks for all uninvoked local inputs, including
         // scheduled/uncertain rows. The immediate-queued index only covers a
         // subset, so without this index a reconnect scans the full transcript.

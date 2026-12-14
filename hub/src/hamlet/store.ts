@@ -1,3 +1,4 @@
+import { assertQueueDrained, handoffInstructions, transferMain, type Handoff } from './handoff'
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AgentConfig, HamletBatch, ImageRef, OutgoingMessage } from '@hamlet/protocol/hamlet'
@@ -190,6 +191,51 @@ export class HamletStore {
         }
         return { event_id: inserted.seq }
     }
+    handoff(namespace: string, previous: string) {
+        return this.db.query<Handoff, [string, string]>(
+            'SELECT * FROM hamlet_handoffs WHERE namespace=? AND previous=?',
+        ).get(namespace, previous)
+    }
+    requestHandoff(namespace: string, previous: string) {
+        return this.db.transaction(() => {
+            const old = this.agent(previous)
+            if (old?.namespace !== namespace || old.parent_id !== null) throw new Error('Current main agent required')
+            const existing = this.handoff(namespace, previous)
+            if (existing && !existing.incomplete) return existing
+            assertQueueDrained(this.db, old)
+            if (existing) this.db.run('DELETE FROM hamlet_handoffs WHERE previous=?', [previous])
+            const successor = randomUUID()
+            this.db.run('INSERT INTO hamlet_handoffs(previous,namespace,successor) VALUES(?,?,?)', [previous, namespace, successor])
+            this.enqueue('hamlet-handoff', 'message', successor, handoffInstructions(successor), [], [previous])
+            return this.handoff(namespace, previous)!
+        }).immediate()
+    }
+    cancelHandoff(namespace: string, previous: string) {
+        this.db.transaction(() => {
+            const job = this.handoff(namespace, previous)
+            if (!job || job.submitted) throw new Error('Handoff is no longer pending')
+            this.db.run(`DELETE FROM hamlet_inbox WHERE agent=? AND event IN
+                (SELECT seq FROM hamlet_events WHERE source='hamlet-handoff' AND event_key=?)`, [previous, job.successor])
+            this.db.run('DELETE FROM hamlet_handoffs WHERE previous=?', [previous])
+        }).immediate()
+    }
+    retiring() {
+        return this.db.query<{ previous: string }, []>(
+            'SELECT previous FROM hamlet_handoffs WHERE submitted=1 AND archived=0',
+        ).all()
+    }
+    retired(previous: string) {
+        this.db.run('UPDATE hamlet_handoffs SET archived=1 WHERE previous=?', [previous])
+    }
+    private resolveRecipient(namespace: string, id: string) {
+        // A child still running an earlier task may know only its original parent ID.
+        const current = this.db.query<{ id: string }, [string, string]>(`
+            WITH RECURSIVE chain(id) AS (SELECT ? UNION ALL SELECT successor FROM hamlet_handoffs
+                JOIN chain ON previous=chain.id WHERE namespace=? AND submitted=1)
+            SELECT a.id FROM chain JOIN hamlet_agents a ON a.id=chain.id
+        `).get(id, namespace)
+        return current && this.agent(current.id)
+    }
     send(actor: Agent, message: z.output<typeof OutgoingMessage>) {
         return this.db
             .transaction(() => {
@@ -204,7 +250,18 @@ export class HamletStore {
                         .all(group, actor.id)
                         .map((m) => m.agent)
                 } else {
-                    const to = this.agent(message.target.agent_id)
+                    const target = message.target.agent_id
+                    const job = actor.parent_id === null && this.handoff(actor.namespace, actor.id)
+                    if (job && !job.submitted && job.successor === target) {
+                        if (message.images.length) throw new Error('Send a text-only handoff document')
+                        const prompt = transferMain(this.db, actor, target, message.text)
+                        const result = this.enqueue(target, 'initial', target, prompt, [], [target])
+                        if (!result.event_id) throw new Error('Duplicate handoff')
+                        this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event=?',
+                            ['hamlet:' + randomUUID(), target, result.event_id])
+                        return { status: 'transferred', agent_id: target }
+                    }
+                    const to = this.resolveRecipient(actor.namespace, target)
                     if (
                         !to ||
                         !(
@@ -276,7 +333,19 @@ export class HamletStore {
                     >('SELECT batch FROM hamlet_inbox WHERE agent=? AND batch IS NOT NULL LIMIT 1')
                     .get(agent)
                 const id = old?.batch ?? 'hamlet:' + randomUUID()
-                if (!old) this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND batch IS NULL', [id, agent])
+                if (!old) {
+                    // Keep the transfer instruction in its own turn. Drain earlier inputs first.
+                    const request = this.db.query<{ seq: number }, [string]>(`
+                        SELECT e.seq FROM hamlet_handoffs h JOIN hamlet_events e ON e.event_key=h.successor
+                        JOIN hamlet_inbox i ON i.event=e.seq AND i.agent=h.previous
+                        WHERE h.previous=? AND e.source='hamlet-handoff'
+                    `).get(agent)
+                    if (!request) this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=?', [id, agent])
+                    else {
+                        const earlier = this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event<?', [id, agent, request.seq])
+                        if (!earlier.changes) this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event=?', [id, agent, request.seq])
+                    }
+                }
                 const events = this.batchEvents(agent, id)
                 return events.length ? { id, events } : null
             })
@@ -353,7 +422,17 @@ export class HamletStore {
         }
     }
     ack(agent: string, batch: string) {
-        this.db.run('DELETE FROM hamlet_inbox WHERE agent=? AND batch=?', [agent, batch])
+        this.db.transaction(() => {
+            // An acknowledged preparation turn without a document is safe to retry.
+            this.db.run(`UPDATE hamlet_handoffs SET incomplete=1 WHERE previous=?1 AND submitted=0 AND EXISTS (
+                SELECT 1 FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event
+                WHERE i.agent=?1 AND i.batch=?2 AND e.source='hamlet-handoff'
+                    AND e.event_key=hamlet_handoffs.successor)`, [agent, batch])
+            this.db.run(`UPDATE hamlet_handoffs SET received=1 WHERE successor=?1 AND EXISTS (
+                SELECT 1 FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event
+                WHERE i.agent=?1 AND i.batch=?2 AND e.kind='initial')`, [agent, batch])
+            this.db.run('DELETE FROM hamlet_inbox WHERE agent=? AND batch=?', [agent, batch])
+        }).immediate()
     }
     addTimer(owner: string, due: number, period: number | null, text: string) {
         const id = randomUUID()

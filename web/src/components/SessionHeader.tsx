@@ -1,3 +1,4 @@
+import { MainAgentHandoff } from './MainAgentHandoff'
 import { MainAgentBadge } from '@/components/MainAgentBadge'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
@@ -398,6 +399,10 @@ export function SessionHeader(props: {
                         <div className="flex min-w-0 items-center gap-2 font-semibold">
                             <span className="truncate">{title}</span>
                             {session.hamletMain ? <MainAgentBadge /> : null}
+                            {api && (session.hamletMain || session.metadata?.hamletAgent) && (
+                                <MainAgentHandoff key={session.id} api={api} sessionId={session.id}
+                                    isMain={!!session.hamletMain} onOpen={onSessionReopened} />
+                            )}
                         </div>
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">

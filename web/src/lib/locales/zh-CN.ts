@@ -343,6 +343,17 @@ export default {
   'button.paste': '粘贴',
 
   // New session form
+  'hamlet.handoff.incomplete': '交接未完成 · 重试',
+  'hamlet.handoff.start': '转接',
+  'hamlet.handoff.title': '转接主 Agent？',
+  'hamlet.handoff.body': '当前主 Agent 会先整理任务、笔记、已记录的密钥和子 Agent 分工。提交后将归档旧会话，由新的 gpt-6.3-astra 会话接手。请等转接完成后再发送新任务。',
+  'hamlet.handoff.preparing': '整理中 · 取消',
+  'hamlet.handoff.cancelTitle': '取消转接？',
+  'hamlet.handoff.cancelBody': '旧主 Agent 会保留。已开始的整理可能继续，但本次交接文档不会生效。',
+  'hamlet.handoff.cancel': '确认取消',
+  'hamlet.handoff.delivering': '等待新 Agent 接收…',
+  'hamlet.handoff.open': '打开新主 Agent',
+  'hamlet.handoff.retry': '重新查询转接状态',
   'hamlet.input.initial': '初始提示词',
   'hamlet.input.message': 'Agent 来信',
   'hamlet.input.doorbell': 'Doorbell 事件',

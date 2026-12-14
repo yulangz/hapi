@@ -15,6 +15,32 @@ import type { Agent } from './store'
 export function hamletOwnerRoutes(get: () => SyncEngine | null) {
     const app = new Hono<WebAppEnv>()
     app.onError((e, c) => c.json({ error: e.message }, 400))
+    const handoffPath = '/hamlet/main/:id/handoff'
+    app.get(handoffPath, c => {
+        const hub = get()
+        if (!hub) return c.json({ error: 'Hub unavailable' }, 503)
+        const job = hub.hamlet.store.handoff(c.get('namespace'), c.req.param('id'))
+        if (!job) return c.json({ state: 'idle' })
+        if (job.incomplete && !job.submitted) return c.json({ state: 'incomplete' })
+        return c.json(job.received ? { state: 'received', agent_id: job.successor }
+            : { state: job.submitted ? 'delivering' : 'preparing' })
+    })
+    app.post(handoffPath, c => {
+        const hub = get()
+        if (!hub) return c.json({ error: 'Hub unavailable' }, 503)
+        const namespace = c.get('namespace')
+        const id = c.req.param('id')
+        if (!hub.getSessionByNamespace(id, namespace)?.hamletMain)
+            return c.json({ error: 'Current main agent required' }, 409)
+        hub.hamlet.store.requestHandoff(namespace, id)
+        return c.json({ state: 'preparing' })
+    })
+    app.delete(handoffPath, c => {
+        const hub = get()
+        if (!hub) return c.json({ error: 'Hub unavailable' }, 503)
+        hub.hamlet.store.cancelHandoff(c.get('namespace'), c.req.param('id'))
+        return c.json({ state: 'idle' })
+    })
     return app.post('/hamlet/main', async (c) => {
         const hub = get()
         if (!hub) return c.json({ error: 'Hub unavailable' }, 503)

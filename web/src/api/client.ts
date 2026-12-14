@@ -836,6 +836,12 @@ export class ApiClient {
         )
     }
 
+    async mainHandoff(sessionId: string, method: 'GET' | 'POST' | 'DELETE' = 'GET'): Promise<
+        { state: 'idle' | 'preparing' | 'delivering' | 'incomplete' } | { state: 'received'; agent_id: string }
+    > {
+        return this.request(`/api/hamlet/main/${encodeURIComponent(sessionId)}/handoff`, { method })
+    }
+
     async openHamletMain(): Promise<{ agent_id: string }> {
         return this.request('/api/hamlet/main', { method: 'POST', body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) })
     }
