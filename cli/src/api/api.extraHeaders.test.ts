@@ -14,7 +14,8 @@ vi.mock('@/api/auth', () => ({
     getAuthToken: () => 'cli-token'
 }))
 
-vi.mock('socket.io-client', () => ({
+vi.mock('socket.io-client', async importOriginal => ({
+    ...await importOriginal<typeof import('socket.io-client')>(),
     io: ioMock
 }))
 

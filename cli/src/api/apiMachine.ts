@@ -2,6 +2,7 @@
  * WebSocket client for machine/runner communication with hamlet-hub
  */
 
+import { hubTransports } from '@/api/hubProxy'
 import { Doorbells, machineExec } from '@/hamlet/runner'
 import { io, type Socket } from 'socket.io-client'
 import { readdir, stat } from 'node:fs/promises'
@@ -526,7 +527,7 @@ export class ApiMachineClient {
 
     connect(): void {
         this.socket = io(`${configuration.apiUrl}/cli`, {
-            transports: ['websocket'],
+            transports: hubTransports(configuration.apiUrl),
             auth: {
                 token: this.token,
                 clientType: 'machine-scoped' as const,

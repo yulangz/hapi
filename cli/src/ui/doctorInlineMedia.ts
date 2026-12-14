@@ -2,6 +2,7 @@
  * Inline media bridge diagnostics (display_image / display_video / display_media + helper script).
  */
 
+import { hubFetch } from '@/api/hubProxy'
 import chalk from 'chalk'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -54,7 +55,7 @@ async function hubJwt(): Promise<string | null> {
     if (!token) {
         return null
     }
-    const res = await fetch(`${configuration.apiUrl}/api/auth`, {
+    const res = await hubFetch(`${configuration.apiUrl}/api/auth`, {
         method: 'POST',
         headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ accessToken: token }),
@@ -87,7 +88,7 @@ export function formatInlineMediaCommand(
 }
 
 export async function collectInlineMediaSessionBridges(jwt: string): Promise<InlineMediaSessionBridge[]> {
-    const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=200`, {
+    const listRes = await hubFetch(`${configuration.apiUrl}/api/sessions?limit=200`, {
         headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }),
     })
     if (!listRes.ok) {
@@ -104,7 +105,7 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
         const listMeta = asRecord(summary.metadata)
         const listMcp = listMeta && typeof listMeta.hamletMcpUrl === 'string' ? listMeta.hamletMcpUrl : null
 
-        const detailRes = await fetch(
+        const detailRes = await hubFetch(
             `${configuration.apiUrl}/api/sessions/${encodeURIComponent(summary.id)}`,
             { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) }
         )
