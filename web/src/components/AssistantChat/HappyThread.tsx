@@ -1699,6 +1699,7 @@ export function HappyThread(props: {
             api: props.api,
             sessionId: props.sessionId,
             metadata: props.metadata,
+            hamletMain: props.session.hamletMain,
             terminalToolDisplayMode,
             showSessionSummaryInChat,
             disabled: props.disabled,

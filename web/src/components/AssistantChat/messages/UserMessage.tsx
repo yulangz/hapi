@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import type { HamletChatSource } from '@hamlet/protocol/hamlet'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
@@ -16,6 +18,42 @@ const inputAccents = {
     doorbell: 'border-emerald-500 bg-emerald-500/10',
     timer: 'border-amber-500 bg-amber-500/10',
     dream: 'border-indigo-500 bg-indigo-500/10',
+}
+
+function HamletInput({ source, text, elementId, collapsible }: {
+    source: HamletChatSource
+    text: string
+    elementId: string
+    collapsible: boolean
+}) {
+    const { t } = useTranslation()
+    const [expanded, setExpanded] = useState(false)
+    const visible = !collapsible || expanded
+    const label = [t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')
+
+    return (
+        <>
+            <div className={`min-w-0 max-w-[92%] rounded-r-lg border-l-2 px-3 py-2 ${inputAccents[source.kind]}`}>
+                {collapsible ? (
+                    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+                        className="block w-full cursor-pointer break-words text-left text-xs font-semibold">
+                        <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{label}
+                    </button>
+                ) : (
+                    <div className="break-words text-xs font-semibold">{label}</div>
+                )}
+                {visible && text && <div className="happy-chat-text mt-1 whitespace-pre-wrap break-words">{text}</div>}
+                {visible && source.images.map((image, index) => (
+                    <figure key={index} className="mt-2">
+                        <GeneratedImageCard block={{ kind: 'generated-image', id: image.id, localId: null,
+                            imageId: 'hamlet:' + image.id, createdAt: 0, fileName: image.name, mimeType: image.mime }} />
+                        {image.caption && <figcaption className="text-sm">{image.caption}</figcaption>}
+                    </figure>
+                ))}
+            </div>
+            {visible && <MessageActions align="start" copyText={text} messageElementId={elementId} />}
+        </>
+    )
 }
 
 export function HappyUserMessage() {
@@ -91,20 +129,8 @@ export function HappyUserMessage() {
         return (
             <MessagePrimitive.Root id={elementId} data-hamlet-message-role="user" data-hamlet-input={source.kind}
                 className="happy-message flex flex-col items-start scroll-mt-4">
-                <div className={`min-w-0 max-w-[92%] rounded-r-lg border-l-2 px-3 py-2 ${inputAccents[source.kind]}`}>
-                    <div className="mb-1 break-words text-xs font-semibold">
-                        {[t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')}
-                    </div>
-                    {text && <div className="happy-chat-text whitespace-pre-wrap break-words">{text}</div>}
-                    {source.images.map((image, index) => (
-                        <figure key={index} className="mt-2">
-                            <GeneratedImageCard block={{ kind: 'generated-image', id: image.id, localId: null,
-                                imageId: 'hamlet:' + image.id, createdAt: 0, fileName: image.name, mimeType: image.mime }} />
-                            {image.caption && <figcaption className="text-sm">{image.caption}</figcaption>}
-                        </figure>
-                    ))}
-                </div>
-                <MessageActions align="start" copyText={text} messageElementId={elementId} />
+                <HamletInput key={messageId} source={source} text={text} elementId={elementId}
+                    collapsible={ctx.hamletMain === true} />
             </MessagePrimitive.Root>
         )
     }

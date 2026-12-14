@@ -43,8 +43,10 @@ it('gives the main agent the user\'s brief without a Hamlet header', async () =>
         created_at: Date.UTC(2026, 6, 1, 16), due_at: null, group_id: null, images: [], text: mainAgentPrompt,
     }] }, 'main-id')
     expect(parts[0].text).toBe(mainAgentPrompt)
-    expect(parts[0].text).toContain('gpt-6.2-sol')
-    expect(parts[0].text).toContain('gpt-6.2-astra')
+    expect(parts[0].text).not.toContain('gpt-6.2')
+    expect(parts[0].text).toContain('gpt-6.3-astra')
+    expect(parts[0].text).toMatch(/明确结论.*notify_user.*回答/)
+    expect(parts[0].text).toContain('不逐步播报进度')
 })
 
 it('leaves managed sessions on Codex defaults and carries the protocol in tool descriptions', () => {
