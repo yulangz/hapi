@@ -342,7 +342,7 @@ export default {
   'hamlet.handoff.incomplete': 'Incomplete · Retry',
   'hamlet.handoff.start': 'Hand off',
   'hamlet.handoff.title': 'Hand off the main agent?',
-  'hamlet.handoff.body': 'The current agent will summarize tasks, notes, credential locations and assignments. Once submitted, this session will be archived and a fresh gpt-6.3-astra session will take over. Wait for the handoff before sending new tasks.',
+  'hamlet.handoff.body': 'The current agent will summarize tasks, notes, recorded credentials and assignments. Once submitted, this session will be archived and a fresh gpt-6.3-astra session will take over. Wait for the handoff before sending new tasks.',
   'hamlet.handoff.preparing': 'Preparing · Cancel',
   'hamlet.handoff.cancelTitle': 'Cancel handoff?',
   'hamlet.handoff.cancelBody': 'The current agent will stay in charge. Preparation may continue, but the handoff will be rejected.',

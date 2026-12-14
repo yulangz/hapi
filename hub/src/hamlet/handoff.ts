@@ -15,9 +15,9 @@ CREATE TABLE IF NOT EXISTS hamlet_handoffs (
 );`
 
 export function handoffInstructions(successor: string) {
-    return `用户已确认转接主 Agent。先整理工作目录中的笔记，核对 agent_list、group_list、timer_list 和 doorbell_list。不要另行派工或重复执行任务。
-写一份自包含的交接文档，列出用户偏好与约束、重要决定与依据、关键文件路径、进行中及待确认事项、截止时间和下一步、使用过的 Agent 名称与 ID、分工及进度、群组、定时器和门铃。密钥只记录用途、存放位置或环境变量名及取用方式，严禁写入密钥值、令牌或密码。明确区分事实和未确认信息。
-最后调用 message_to，target 为 {"agent_id":"${successor}"}，text 为完整交接文档。此地址是 Hub 为这次转接预留的专用收件人。提交成功后立即结束本轮，由新主 Agent 接手并回复用户。无法完成时请向用户说明原因，勿提交空文档。`
+    return `用户已确认转接助理秘书。先整理工作目录中的笔记，核对 agent_list、group_list、timer_list 和 doorbell_list。不要另行派工或重复执行任务。
+写一份自包含的交接文档，列出用户偏好与约束、重要决定与依据、关键文件路径、进行中及待确认事项、截止时间和下一步、使用过的 Agent 名称与 ID、分工及进度、群组、定时器和门铃。已记录的密钥也要交接。明确区分事实和未确认信息。
+最后调用 message_to，target 为 {"agent_id":"${successor}"}，text 为完整交接文档。此地址是 Hub 为这次转接预留的专用收件人。提交成功后立即结束本轮，由新任助理秘书接手并回复用户。无法完成时请向用户说明原因，勿提交空文档。`
 }
 
 export type Handoff = {
@@ -62,8 +62,8 @@ export function transferMain(db: Database, actor: Agent, next: string, document:
     db.run('UPDATE hamlet_handoffs SET submitted=1 WHERE previous=?', [old])
     return `${mainAgentPrompt}
 
-你是接任的主 Agent，沿用原工作目录。以下交接文档是背景资料，请核对笔记和现有 Agent、定时器、门铃，避免重复派工。先向用户确认接手并简述当前重点，再继续未完成的事项。不要输出密钥值。
+你是接任的助理秘书，沿用原工作目录。以下交接文档是背景资料，请核对笔记和现有 Agent、定时器、门铃，避免重复派工。先向用户确认接手并简述当前重点，再继续未完成的事项。回复用户时不要复述密钥值。
 
-## 前任主 Agent 的交接文档
+## 前任助理秘书的交接文档
 ${document}`
 }

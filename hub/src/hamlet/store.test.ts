@@ -278,7 +278,7 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     const request = db.claim(main.id)!
     expect(request.events).toHaveLength(1)
     expect(request.events[0].text).toContain(job.successor)
-    expect(request.events[0].text).toContain('严禁写入密钥值')
+    expect(request.events[0].text).toContain('已记录的密钥也要交接。')
     db.send(worker, { target: { agent_id: main.id }, text: 'during', images: [] })
     const destination = { agent_id: job.successor }
     const text = 'Release is waiting on CI. Credentials are in the deployment keychain.'
@@ -303,8 +303,8 @@ test('handoff persists through restarts, rotates ownership and delivers the brie
     resumed.send(resumed.agent(worker.id)!, { target: { agent_id: main.id }, text: 'after', images: [] })
     const first = resumed.claim(next.id)!
     expect(first.events).toHaveLength(1)
-    expect(first.events[0].text).toContain(mainAgentPrompt)
-    expect(first.events[0].text).toContain(text)
+    expect(first.events[0].text.startsWith(`${mainAgentPrompt}\n\n你是接任的助理秘书`)).toBe(true)
+    expect(first.events[0].text.endsWith(`## 前任助理秘书的交接文档\n${text}`)).toBe(true)
     expect(resumed.claim(next.id)).toEqual(first)
     resumed.ack(next.id, 'wrong')
     expect(resumed.handoff('default', main.id)?.received).toBe(0)
