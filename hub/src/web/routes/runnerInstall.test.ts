@@ -8,6 +8,11 @@ test('serves the installer and only the published Runner assets', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'runner-dist-'))
     try {
         const routes = createRunnerInstallRoutes(dir, 'test-access', new Uint8Array(32))
+        const setup = await routes.request('/setup')
+        expect(setup.status).toBe(200)
+        const helper = await setup.text()
+        expect(helper).toContain('--system')
+        expect(helper).not.toContain('test-access')
         const headers = { Authorization: 'Bearer test-access' }
         for (const name of ['install.py', 'hamlet', 'hamlet-linux-arm64.gz.sha256', 'hamlet-runner-linux-x64.gz']) {
             expect((await routes.request('/' + name)).status).toBe(401)

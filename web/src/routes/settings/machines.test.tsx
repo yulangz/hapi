@@ -64,10 +64,14 @@ describe('SettingsMachinesPage', () => {
 
     it('uses the configured Hub for the install command, script and four platform downloads', async () => {
         renderPage()
-        await waitFor(() => expect(screen.getByText(/bash -c/).textContent).toContain('https://hub.example'))
+        await waitFor(() => expect(screen.getByText(/bash -s/).textContent).toContain('https://hub.example'))
+        expect(screen.getByText(/bash -s/).textContent).toContain('HAMLET_PROXY')
+        expect(screen.getByText(/bash -s/).textContent).not.toContain('CLI_API_TOKEN')
+        expect(screen.getByText('/usr/local/bin/hamlet-runner start')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Copy start command' })).toBeTruthy()
         const script = screen.getByRole('link', { name: 'Download install.py' })
         expect(script.getAttribute('href')).toBe(window.location.origin + '/runner/install.py')
-        expect(screen.getByText(/bash -c/).textContent).toContain("'https://hub.example'")
+        expect(screen.getByText(/bash -s/).textContent).toContain("'https://hub.example'")
         for (const [os, label] of [['darwin', 'macOS'], ['linux', 'Linux']]) {
             for (const [arch, name] of [['arm64', 'ARM64'], ['x64', 'x64']]) {
                 expect(screen.getByRole('link', { name: label + ' · ' + name }).getAttribute('href'))
@@ -79,7 +83,7 @@ describe('SettingsMachinesPage', () => {
     it('offers direct HTTP installation when the Hub advertises a LAN address', async () => {
         getRunnerInstallMock.mockResolvedValue({ hubUrl: 'http://lan.example:13007' })
         renderPage()
-        await waitFor(() => expect(screen.getByText(/bash -c/).textContent).toContain('--allow-http'))
+        await waitFor(() => expect(screen.getByText(/bash -s/).textContent).toContain('--allow-http'))
     })
 
     it('falls back to the hostname and always shows host and platform', () => {

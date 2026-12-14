@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# This public helper contains no Hub configuration or credentials.
+set -eo pipefail
+hub=${1:?Missing Hub URL}
+shift
+if [[ $hub == http://* ]]; then
+    export NO_PROXY="*" no_proxy="*"
+elif [[ -n ${HAMLET_PROXY:-} ]]; then
+    export https_proxy="$HAMLET_PROXY" http_proxy="$HAMLET_PROXY"
+fi
+IFS= read -rs -p 'Hub token: ' CLI_API_TOKEN </dev/tty
+echo >&2
+: "${CLI_API_TOKEN:?Missing Hub token}"
+export CLI_API_TOKEN
+printf 'Authorization: Bearer %s\n' "$CLI_API_TOKEN" |
+    curl -fsS -H @- "$hub/runner/install.py" |
+    python3 - --hub "$hub" --system "$@"

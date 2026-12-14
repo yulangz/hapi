@@ -119,6 +119,7 @@ function RunnerInstall() {
     const { t } = useTranslation()
     const { copy, copied } = useCopyToClipboard()
     const tokenCopy = useCopyToClipboard()
+    const startCopy = useCopyToClipboard()
     const accessToken = getHubAccessToken(baseUrl)
     const { data } = useQuery({
         queryKey: ['runner-install', baseUrl],
@@ -131,14 +132,8 @@ function RunnerInstall() {
     const lan = hub.protocol === 'http:' && !isLocal(hub)
     const path = current.origin + '/runner/'
     const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
-    const setup = [
-        'set -eo pipefail',
-        'IFS= read -rs -p "Hub token: " CLI_API_TOKEN </dev/tty',
-        'echo >&2',
-        'export CLI_API_TOKEN',
-        'printf "Authorization: Bearer %s\\n" "$CLI_API_TOKEN" | curl -fsS -H @- "$1/runner/install.py" | python3 - --hub "$1"' + (lan ? ' --allow-http' : ''),
-    ].join('; ')
-    const command = 'bash -c ' + quote(setup) + ' _ ' + quote(hub.origin)
+    const command = `h=${quote(hub.origin)}; curl -fsS ${lan || isLocal(hub) ? '--noproxy "*"' : '-x "${HAMLET_PROXY:-}"'} "$h/runner/setup" | bash -s -- "$h"${lan ? ' --allow-http' : ''}`
+    const start = '/usr/local/bin/hamlet-runner start'
     async function download(event: React.MouseEvent<HTMLAnchorElement>) {
         event.preventDefault()
         const { href, download: filename } = event.currentTarget
@@ -155,10 +150,25 @@ function RunnerInstall() {
         <SettingsSection title={t('settings.machines.install')} description={t('settings.machines.installHint')}>
             <div className="space-y-3 px-3 py-3">
                 {(lan || isLocal(hub)) && <p className="text-sm text-[var(--app-hint)]">{t(lan ? 'settings.machines.lan' : 'settings.machines.httpsNeeded')}</p>}
+                <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">{t('settings.machines.installStep')}</span>
+                        <button type="button" className="text-sm text-[var(--app-link)]" onClick={() => void copy(command)}>
+                            {t(copied ? 'settings.machines.copied' : 'settings.machines.copyInstall')}
+                        </button>
+                    </div>
                     <code className="block select-all break-all rounded bg-[var(--app-subtle-bg)] p-2 text-xs">{command}</code>
-                    <button type="button" className="text-sm text-[var(--app-link)]" onClick={() => void copy(command)}>
-                        {t(copied ? 'settings.machines.copied' : 'settings.machines.copyInstall')}
-                    </button>
+                </div>
+                <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-medium">{t('settings.machines.startStep')}</span>
+                        <button type="button" className="text-sm text-[var(--app-link)]" onClick={() => void startCopy.copy(start)}>
+                            {t(startCopy.copied ? 'settings.machines.copied' : 'settings.machines.copyStart')}
+                        </button>
+                    </div>
+                    <code className="block select-all break-all rounded bg-[var(--app-subtle-bg)] p-2 text-xs">{start}</code>
+                </div>
+                <p className="text-sm text-[var(--app-hint)]">{t('settings.machines.proxyHint')}</p>
                 {failedDownload && <p role="alert" className="text-sm text-red-600">{t('settings.machines.downloadError')}</p>}
                 {accessToken && <button type="button" className="block text-sm text-[var(--app-link)]" onClick={() => void tokenCopy.copy(accessToken)}>
                     {t(tokenCopy.copied ? 'settings.machines.copied' : 'settings.machines.copyToken')}
