@@ -1,3 +1,4 @@
+import { mainAgentModel } from './handoff'
 import { hamletTools, mainAgentDreamPrompt, mainAgentDreamSchedule, type HamletTool, type AgentConfig, type HamletBatch, type HamletTurn } from '@hamlet/protocol/hamlet'
 import type { SyncEngine } from '../sync/syncEngine'
 import { RpcTargetMissingError, type RpcGateway } from '../sync/rpcGateway'
@@ -8,6 +9,7 @@ export type EnqueueAgentNotification = (agent: string, requestId: string, text: 
 export class HamletService {
     private readonly waking = new Map<string, Promise<void>>()
     private readonly retryAt = new Map<string, number>()
+    private readonly archiving = new Set<string>()
     private readonly machineJobs = new Set<string>()
     private interval?: ReturnType<typeof setInterval>
     constructor(
@@ -55,7 +57,7 @@ export class HamletService {
         const machine = this.engine.getMachineByNamespace(agent.machine_id, agent.namespace)
         if (!machine?.active) throw new Error('machine_offline')
         const config = JSON.parse(agent.launch_config) as AgentConfig
-        const model = config.model ?? 'gpt-6.2-sol'
+        const model = config.model ?? (agent.parent_id === null ? mainAgentModel : 'gpt-6.2-sol')
         const session =
             this.engine.getSession(agent.id) ??
             this.engine.getOrCreateSession(
@@ -101,6 +103,16 @@ export class HamletService {
     }
     private tick() {
         const now = Date.now()
+        // Never delete the old transcript. Retry archiving independently of
+        // successor startup, including after a Hub restart.
+        for (const { previous } of this.store.retiring()) {
+            if (this.archiving.has(previous)) continue
+            this.archiving.add(previous)
+            void this.engine.archiveSession(previous)
+                .then(() => this.store.retired(previous))
+                .catch(error => console.warn('[Hamlet] Archive previous main', previous, String(error)))
+                .finally(() => this.archiving.delete(previous))
+        }
         this.store.fire(now)
         this.store.remindDream(now, mainAgentDreamSchedule, mainAgentDreamPrompt)
         for (const agent of this.store.pending()) {
@@ -249,8 +261,14 @@ export class HamletService {
             case 'group_delete':
                 db.deleteGroup(actor, hamletTools.group_delete.parse(input).group_id)
                 break
-            case 'message_to':
-                return db.send(actor, hamletTools.message_to.parse(input))
+            case 'message_to': {
+                const result = db.send(actor, hamletTools.message_to.parse(input))
+                if ('agent_id' in result) {
+                    this.engine.handleRealtimeEvent({ type: 'session-updated', sessionId: actor.id })
+                    // The normal durable inbox worker starts the new session and retries offline machines.
+                }
+                return result
+            }
             case 'notify_user':
                 return this.notifyUser(actor, input)
             case 'timer_create': {

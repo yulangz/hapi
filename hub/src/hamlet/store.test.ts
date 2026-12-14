@@ -265,3 +265,96 @@ test('only direct parents may intervene, and immediate messages never enter the 
     expect(hub.hamlet.claim(a.id)).toBeNull()
     expect(hub.hamlet.attachment('ref', a.id)?.name).toBe('ref.png')
 })
+
+test('handoff persists through restarts, rotates ownership and delivers the brief before later mail', () => {
+    const db = hub.hamlet
+    const worker = child(main, 'worker')
+    const group = db.createGroup(main, 'team', [worker.id], true)
+    const timer = db.addTimer(main.id, Date.now() + 10000, null, 'check')
+    const bell = db.addDoorbell(main.id, 'build', 'pass')
+    db.addAttachment('file', main.id, 'note', 'text/plain', 1)
+    const job = db.requestHandoff('default', main.id)
+    expect(db.requestHandoff('default', main.id)).toEqual(job)
+    const request = db.claim(main.id)!
+    expect(request.events).toHaveLength(1)
+    expect(request.events[0].text).toContain(job.successor)
+    expect(request.events[0].text).toContain('严禁写入密钥值')
+    db.send(worker, { target: { agent_id: main.id }, text: 'during', images: [] })
+    const destination = { agent_id: job.successor }
+    const text = 'Release is waiting on CI. Credentials are in the deployment keychain.'
+    expect(() => db.send(worker, { target: destination, text, images: [] })).toThrow()
+    expect(() => db.send(main, { target: destination, text: ' ', images: [] })).toThrow()
+    expect(db.authenticate(main.token)?.id).toBe(main.id)
+    db.send(main, { target: destination, text, images: [] })
+    expect(db.authenticate(main.token)).toBeNull()
+    expect(db.retiring()).toEqual([{ previous: main.id }])
+    hub.close()
+    hub = new Store(join(dir, 'test.db'))
+    const resumed = hub.hamlet
+    const next = resumed.agent(job.successor)!
+    expect(next.parent_id).toBeNull()
+    expect(child(null, 'main').id).toBe(next.id)
+    expect(JSON.parse(next.launch_config)).toMatchObject({ directory: '/workspace', model: 'gpt-6.3-astra' })
+    expect(resumed.agent(worker.id)?.parent_id).toBe(next.id)
+    expect(resumed.members(next, group.id).map(a => a.agent_id)).toContain(next.id)
+    expect(resumed.doorbells(next.id)).toMatchObject([{ id: bell.id }])
+    expect(resumed.timers(next.id)).toMatchObject([{ id: timer.id }])
+    expect(resumed.attachment('file', next.id)).toBeTruthy()
+    resumed.send(resumed.agent(worker.id)!, { target: { agent_id: main.id }, text: 'after', images: [] })
+    const first = resumed.claim(next.id)!
+    expect(first.events).toHaveLength(1)
+    expect(first.events[0].text).toContain(mainAgentPrompt)
+    expect(first.events[0].text).toContain(text)
+    expect(resumed.claim(next.id)).toEqual(first)
+    resumed.ack(next.id, 'wrong')
+    expect(resumed.handoff('default', main.id)?.received).toBe(0)
+    resumed.ack(next.id, first.id)
+    expect(resumed.handoff('default', main.id)?.received).toBe(1)
+    expect(resumed.claim(next.id)?.events.map(event => event.text)).toEqual(['during', 'after'])
+})
+
+test('only the owner can request or cancel a transfer, and stale submissions cannot take over', () => {
+    const db = hub.hamlet
+    const worker = child(main, 'worker')
+    expect(() => db.requestHandoff('default', worker.id)).toThrow()
+    expect(() => db.requestHandoff('other', main.id)).toThrow()
+    const job = db.requestHandoff('default', main.id)
+    expect(db.handoff('other', main.id)).toBeNull()
+    expect(() => db.cancelHandoff('other', main.id)).toThrow()
+    db.cancelHandoff('default', main.id)
+    expect(db.claim(main.id)).toBeNull()
+    expect(db.requestHandoff('default', main.id).successor).not.toBe(job.successor)
+    expect(() => db.send(main, { target: { agent_id: job.successor }, text: 'late', images: [] })).toThrow()
+    expect(db.agent(main.id)).toEqual(main)
+})
+
+test('fresh main agents use Astra while explicit models and child defaults are preserved', async () => {
+    const launched: string[] = []
+    const engine = {
+        getMachineByNamespace: () => ({ active: true, id: 'hub', metadata: { capabilities: ['hamlet'] } }),
+        getSession: () => undefined,
+        getOrCreateSession: (...args: unknown[]) => ({ model: args[4] }),
+    }
+    const rpc = {
+        spawnSession: async (...args: unknown[]) => {
+            launched.push(String(args[3]))
+            return { type: 'success', sessionId: args[12] }
+        },
+    }
+    const service = new HamletService(hub.hamlet, engine as unknown as SyncEngine, rpc as unknown as RpcGateway)
+    const config = AgentConfig.parse({ machine_id: 'hub', directory: '/work', name: 'main', description: 'main', prompt: 'hello' })
+    await service.create('default', null, 'main', config)
+    await service.create('default', main.id, 'worker', config)
+    await service.create('another', null, 'main', { ...config, model: 'custom' })
+    expect(launched).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'custom'])
+})
+
+test('a preparation turn without a document can be retried without losing the old main', () => {
+    const db = hub.hamlet
+    const job = db.requestHandoff('default', main.id)
+    ready(main)
+    expect(db.handoff('default', main.id)?.incomplete).toBe(1)
+    expect(db.authenticate(main.token)).toEqual(main)
+    expect(db.requestHandoff('default', main.id).successor).not.toBe(job.successor)
+    expect(db.claim(main.id)?.events).toHaveLength(1)
+})
