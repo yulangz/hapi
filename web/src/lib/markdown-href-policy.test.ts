@@ -231,3 +231,32 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
         })
     })
 })
+
+describe('explicit Markdown files', () => {
+    const workspacePath = '/experiments/run'
+    const machineId = 'gpu'
+    const notes = { id: 'notes', active: true, metadata: { machineId, path: '/experiments/1214-045a-notes' } }
+    const options = { workspacePath, machineId, sessions: [notes] }
+
+    it.each(['die-affinity.html', 'die-affinity.md', 'die-affinity-notes.zip'])('opens a covered sibling %s', name => {
+        expect(classifyNoSchemeHref('../1214-045a-notes/' + name, options)).toEqual({
+            action: 'file', path: notes.metadata.path + '/' + name, sessionId: 'notes',
+        })
+    })
+
+    it('resolves paths relative to the note and strips URL metadata', () => {
+        expect(classifyNoSchemeHref('../data/a%20b.patch?raw#L2', { ...options, sourceFile: 'docs/readme.md' }))
+            .toEqual({ action: 'file', path: workspacePath + '/data/a b.patch' })
+    })
+
+    it('rejects escapes without an active session on the same machine', () => {
+        for (const sessions of [[], [{ ...notes, active: false }], [{ ...notes, metadata: { ...notes.metadata, machineId: 'other' } }]]) {
+            expect(classifyNoSchemeHref('../1214-045a-notes/archive.zip', { ...options, sessions })).toEqual({ action: 'inert' })
+        }
+    })
+
+    it.each(['%2e%2e%2fprivate/a.zip', '..%5Cprivate%5Cdata.patch', '../1214-045a-notes-other/a.zip',
+        'a/%00.zip', '../etc/a.zip', '/outside/file.cu', 'docs/folder/'])('keeps %s inert', href => {
+        expect(classifyNoSchemeHref(href, options)).toEqual({ action: 'inert' })
+    })
+})

@@ -14,6 +14,8 @@ import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-libra
 import React from 'react'
 import { defaultComponents, classifyScheme, denyOnlyTransform, UriConfirmProvider } from '@/components/assistant-ui/markdown-text'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
+import { MarkdownRenderer } from '@/components/MarkdownRenderer'
+import { MarkdownFileContext } from '@/lib/markdown-file-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { ApiClient } from '@/api/client'
 
@@ -518,5 +520,51 @@ describe('intra-tab cross-provider sync (schemeListeners emitter)', () => {
         })
 
         openSpy.mockRestore()
+    })
+})
+
+describe('Markdown file navigation', () => {
+    it('keeps explicit patches clickable without autolinking prose', () => {
+        const dir = './experiments/sm103-bf16-nvfp4-epilogue/fp8-return-cause/'
+        render(
+            <I18nProvider>
+                <HappyChatProvider value={chatContext()}>
+                    <MarkdownRenderer content={`[完整实验笔记](${dir}VECTOR.md) · [2 warp 优化向量补丁](${dir}vector15.patch) vector15.patch`} />
+                </HappyChatProvider>
+            </I18nProvider>
+        )
+        expect(screen.getAllByRole('link')).toHaveLength(2)
+        expect(screen.getByRole('link', { name: '2 warp 优化向量补丁' })).toHaveAttribute('title', dir + 'vector15.patch')
+    })
+
+    it('routes a sibling ZIP through the session covering that directory', () => {
+        const machineId = 'gpu'
+        const metadata = { path: '/experiments/run', host: 'local', machineId }
+        const notes = { id: 'notes', active: true, metadata: { path: '/experiments/1214-045a-notes', machineId } }
+        render(
+            <I18nProvider>
+                <MarkdownFileContext.Provider value={{ sessions: [notes] }}>
+                    <HappyChatProvider value={chatContext({ metadata })}>
+                        <MarkdownRenderer content="[ZIP](../1214-045a-notes/die-affinity-notes.zip)" />
+                    </HappyChatProvider>
+                </MarkdownFileContext.Provider>
+            </I18nProvider>
+        )
+        const link = screen.getByRole('link', { name: 'ZIP' })
+        expect(link).toHaveAttribute('title', notes.metadata.path + '/die-affinity-notes.zip')
+        expect(link.getAttribute('href')).toContain('/sessions/notes/file?')
+    })
+
+    it('opens links from standalone notes relative to their containing directory', () => {
+        render(
+            <I18nProvider>
+                <MarkdownFileContext.Provider value={{ sessions: [], source: { sessionId: 'notes', path: 'docs/note.md' } }}>
+                    <MarkdownRenderer standalone content="[ZIP](./data.zip)" />
+                </MarkdownFileContext.Provider>
+            </I18nProvider>
+        )
+        const link = screen.getByRole('link', { name: 'ZIP' })
+        expect(link).toHaveAttribute('title', 'docs/data.zip')
+        expect(link.getAttribute('href')).toContain('/sessions/notes/file?')
     })
 })

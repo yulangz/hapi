@@ -13,6 +13,8 @@ import { langAlias, useShikiHighlighter } from '@/lib/shiki'
 import { useTranslation } from '@/lib/use-translation'
 import { decodeBase64 } from '@/lib/utils'
 import { ImagePreview } from '@/components/ImagePreview'
+import { MarkdownFileContext } from '@/lib/markdown-file-context'
+import { useSessions } from '@/hooks/queries/useSessions'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { formatFileMetadata } from '@/lib/file-metadata'
 import {
@@ -244,10 +246,11 @@ export default function FilePage() {
     const staged = search.staged
 
     const filePath = useMemo(() => decodePath(encodedPath), [encodedPath])
-    const fileName = filePath.split('/').pop() || filePath || t('file.page.fallbackName')
+    const fileName = filePath.split(/[\\/]/).pop() || filePath || t('file.page.fallbackName')
     const imageMimeType = useMemo(() => resolveImageMimeType(filePath), [filePath])
     const markdownFile = useMemo(() => isMarkdownFile(filePath), [filePath])
 
+    const { sessions } = useSessions(api, { enabled: markdownFile })
     const diffQuery = useQuery({
         queryKey: queryKeys.gitFileDiff(sessionId, filePath, staged),
         queryFn: async () => {
@@ -291,7 +294,7 @@ export default function FilePage() {
     const [markdownMode, setMarkdownMode] = useState<MarkdownPreviewMode>(getInitialMarkdownPreviewMode)
     const showMarkdownSource = !markdownFile || markdownMode === 'source'
     const highlighted = useShikiHighlighter(
-        imageMimeType || (markdownFile && !showMarkdownSource) ? '' : decodedContent,
+        binaryFile || imageMimeType || (markdownFile && !showMarkdownSource) ? '' : decodedContent,
         language
     )
     const contentSizeBytes = useMemo(
@@ -510,7 +513,9 @@ export default function FilePage() {
                                                 />
                                             </div>
                                         ) : null}
-                                        <MarkdownRenderer content={decodedContent} standalone />
+                                        <MarkdownFileContext.Provider value={{ sessions, source: { sessionId, path: filePath } }}>
+                                            <MarkdownRenderer content={decodedContent} standalone />
+                                        </MarkdownFileContext.Provider>
                                     </div>
                                 ) : (
                                     <div
