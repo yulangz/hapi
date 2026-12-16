@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { Store } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMessagesRoutes } from './messages'
@@ -23,6 +24,7 @@ type GetMessagesPage = SyncEngine['getMessagesPage']
 function createApp(opts: {
     active?: boolean
     sendMessage?: (sessionId: string, payload: unknown) => Promise<void>
+    getMessageContent?: SyncEngine['getMessageContent']
     getMessagesPage?: GetMessagesPage
     getQueuedState?: (sessionId: string, localIds: string[]) => {
         queuedLocalIds: string[]
@@ -74,6 +76,7 @@ function createApp(opts: {
         cancelQueuedMessage: async () => ({ status: 'cancelled' }),
         steerQueuedMessage: opts.steerQueuedMessage ?? (async () => ({ status: 'failed', error: 'Steer failed', localId: null })),
         getMessagesPage,
+        getMessageContent: opts.getMessageContent,
     } as unknown as SyncEngine
 
     const app = new Hono<WebAppEnv>()
@@ -517,5 +520,66 @@ describe('POST /api/sessions/:id/messages/:messageId/steer', () => {
         const body = await response.json() as { error: string; code: string }
         expect(body.error).toBe('Session is inactive')
         expect(body.code).toBe('session_inactive')
+    })
+})
+
+describe('web history preview', () => {
+    const command = 'a'.repeat(60_000)
+    const input = { command, command_actions: [{ type: 'unknown', command }] }
+    const content = { role: 'agent', content: { type: 'codex', data: {
+        type: 'tool-call', name: 'CodexBash', callId: 'call-1', input
+    } } }
+    const row = { id: 'm1', seq: 1, createdAt: 100, localId: null, content }
+    const page = {
+        direction: 'before' as const, limit: 200, epoch: 1, reset: false, hasMore: false,
+        nextBeforeAt: 100, nextBeforeSeq: 1, nextAfterAt: null, nextAfterSeq: null,
+        snapshotHeadSeq: 3, snapshotHeadAt: 300
+    }
+    const url = '/api/sessions/session-1/messages?beforeAt=300&beforeSeq=3'
+
+    it('keeps default clients lossless and resolves full command details in the authorized session', async () => {
+        const { app } = createApp({
+            getMessagesPage: () => ({ messages: [row], page }),
+            getMessageContent: (session, id) => session === 'session-1' && id === row.id ? content : null
+        })
+        const preview = await (await app.request(url + '&historyPreview=1')).text()
+        expect(preview.length).toBeLessThan(2000)
+        expect(preview).toContain('"__hamletHistoryId":"m1"')
+        expect(await (await app.request(url)).json()).toEqual({ messages: [row], page })
+        const detail = await app.request('/api/sessions/session-1/messages/m1/command')
+        expect(await detail.json()).toEqual({ callId: 'call-1', key: 'input', body: input })
+        expect((await app.request('/api/sessions/session-1/messages/unknown/command')).status).toBe(404)
+    })
+
+    it('preserves row order and JSON escaping, and leaves latest requests lossless', async () => {
+        const second = { ...row, id: 'm2', seq: 2, content: { text: '中文 "quoted"\n' } }
+        const { app } = createApp({ getMessagesPage: () => ({ messages: [row, second], page }) })
+        const response = await app.request(url + '&historyPreview=1')
+        expect(response.headers.get('content-type')).toContain('application/json')
+        expect(await response.json()).toEqual({ messages: [expect.objectContaining({ id: 'm1' }), second], page })
+        const latest = await app.request('/api/sessions/session-1/messages?historyPreview=1')
+        expect(await latest.json()).toEqual({ messages: [row, second], page })
+    })
+
+    it('reads compressed command output by session and message ID only', async () => {
+        const store = new Store(':memory:')
+        const session = store.sessions.getOrCreateSession('one', { path: '/one' }, null, 'default')
+        const other = store.sessions.getOrCreateSession('two', { path: '/two' }, null, 'default')
+        const output = { ...input, type: 'exec_command_end', stdout: 'done' }
+        const data = { type: 'tool-call-result', callId: 'call-1', output }
+        const message = store.messages.addMessage(session.id, { role: 'agent', content: { type: 'codex', data } })
+        expect(store.messages.getMessageContent(other.id, message.id)).toBeNull()
+        const { app } = createApp({ getMessageContent: (_, id) => store.messages.getMessageContent(session.id, id) })
+        const response = await app.request('/api/sessions/session-1/messages/' + message.id + '/command')
+        expect(await response.json()).toEqual({ callId: 'call-1', key: 'output', body: output })
+    })
+
+    it('keeps the newest oversized row and advances the cursor by the delivered position only', async () => {
+        const huge = { ...row, id: 'large', seq: 2, invokedAt: 220, content: { text: 'x'.repeat(2_000_000) } }
+        const { app } = createApp({ getMessagesPage: () => ({ messages: [row, huge], page }) })
+        const response = await app.request(url + '&historyPreview=1')
+        expect(await response.json()).toEqual({
+            messages: [huge], page: { ...page, hasMore: true, nextBeforeAt: 220, nextBeforeSeq: 2 }
+        })
     })
 })

@@ -3,6 +3,7 @@ import { MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { commandPayload, serializeHistoryPreview } from './historyPreview'
 
 export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
@@ -34,13 +35,28 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const until = parsed.data.untilAt !== undefined && parsed.data.untilSeq !== undefined
             ? { at: parsed.data.untilAt, seq: parsed.data.untilSeq }
             : null
-        return c.json(engine.getMessagesPage(sessionId, {
+        const response = engine.getMessagesPage(sessionId, {
             limit,
             before,
             after,
             until,
             epoch: parsed.data.epoch ?? null
-        }))
+        })
+        // Latest and live pages retain complete commands for active tools.
+        if (before && c.req.query('historyPreview') === '1') {
+            return c.body(serializeHistoryPreview(response), 200, { 'Content-Type': 'application/json' })
+        }
+        return c.json(response)
+    })
+
+    app.get('/sessions/:id/messages/:messageId/command', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) return engine
+        const session = requireSessionFromParam(c, engine)
+        if (session instanceof Response) return session
+        const payload = commandPayload(engine.getMessageContent(session.sessionId, c.req.param('messageId')))
+        if (!payload) return c.json({ error: 'Command not found' }, 404)
+        return c.json({ callId: payload.callId, key: payload.key, body: payload.body })
     })
 
     app.delete('/sessions/:id/messages/:messageId', async (c) => {

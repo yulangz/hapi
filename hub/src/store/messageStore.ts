@@ -110,6 +110,12 @@ export class MessageStore {
         return getDeliverableMessagesAfter(this.db, sessionId, afterSeq, now, limit)
     }
 
+    getMessageContent(sessionId: string, messageId: string): unknown {
+        const row = this.db.prepare('SELECT content FROM messages WHERE session_id = ? AND id = ?')
+            .get(sessionId, messageId) as { content: string | Uint8Array } | null
+        return row ? decodeMessageContent(row.content) : null
+    }
+
     getMessagesByPosition(sessionId: string, limit: number, before?: { at: number; seq: number }): StoredMessage[] {
         return getMessagesByPosition(this.db, sessionId, limit, before)
     }

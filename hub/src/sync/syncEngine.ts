@@ -417,6 +417,10 @@ export class SyncEngine {
         return this.messageService.getMessages(sessionId, limit)
     }
 
+    getMessageContent(sessionId: string, messageId: string): unknown {
+        return this.store.messages.getMessageContent(sessionId, messageId)
+    }
+
     getMessagesPage(
         sessionId: string,
         options: {

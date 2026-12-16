@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import type { ChatToolCall, ToolCallBlock } from '@/chat/types'
-import { ToolDetailDialogContent } from '@/components/ToolCard/ToolCard'
+import { QueryClientProvider, QueryClient } from '@tanstack/react-query'
+import type { ApiClient } from '@/api/client'
+import { ToolCard, ToolDetails, ToolDetailDialogContent } from '@/components/ToolCard/ToolCard'
 import { I18nProvider } from '@/lib/i18n-context'
 
 function renderWithI18n(ui: ReactElement) {
@@ -134,4 +136,50 @@ describe('ToolDetailDialogContent — execution timing', () => {
         expect(screen.getByText('Finished')).toBeTruthy()
         expect(screen.getByText('Duration')).toBeTruthy()
     })
+})
+
+it('hydrates both halves of a large historical command only when details mount', async () => {
+    const getHistoryCommand = vi.fn(async (_session: string, id: string) => ({
+        callId: 'tool-1',
+        key: id === 'request' ? 'input' : 'output',
+        body: id === 'request' ? { command: 'full command' } : { stdout: 'full result' },
+    }))
+    const block = makeBlock({
+        name: 'CodexBash',
+        input: { command: 'preview…', __hamletHistoryId: 'request' },
+        result: { command: 'preview…', __hamletHistoryId: 'response' },
+    })
+    const client = new QueryClient()
+    renderWithI18n(
+        <QueryClientProvider client={client}>
+            <ToolDetails api={{ getHistoryCommand } as unknown as ApiClient} sessionId="s" block={block} metadata={null} />
+        </QueryClientProvider>
+    )
+    expect(await screen.findByText(/full command/)).toBeInTheDocument()
+    expect(screen.getByText('full result')).toBeInTheDocument()
+    expect(getHistoryCommand).toHaveBeenCalledTimes(2)
+    expect(block.tool.input).toMatchObject({ command: 'preview…' })
+    client.clear()
+})
+
+it.each(['compact', 'detailed'] as const)('keeps pending approval controls on the %s history card', mode => {
+    const getHistoryCommand = vi.fn()
+    const block = makeBlock({
+        name: 'CodexBash', state: 'pending',
+        permission: { id: 'pending-1', status: 'pending' },
+        input: { command: 'preview…', __hamletHistoryId: 'request' },
+        result: null,
+    })
+    const client = new QueryClient()
+    const { container } = renderWithI18n(
+        <QueryClientProvider client={client}>
+            <ToolCard api={{ getHistoryCommand } as unknown as ApiClient} sessionId="s" block={block}
+                metadata={null} terminalToolDisplayMode={mode} disabled={false} onDone={() => {}} />
+        </QueryClientProvider>
+    )
+    expect(screen.getByRole('button', { name: 'Yes' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Abort' })).toBeEnabled()
+    expect(container.querySelector('[data-hamlet-code-copy]')).toBeNull()
+    expect(getHistoryCommand).not.toHaveBeenCalled()
+    client.clear()
 })

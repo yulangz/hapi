@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { hasCommandPreview, HistoryCommand } from './HistoryCommand'
 import { PermissionFooter } from '@/components/ToolCard/PermissionFooter'
 import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
 import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
@@ -273,7 +274,7 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
     // dialog surface (button-free) keeps the toggle.
     const codeBlockSurfaceProps = surface === 'dialog'
         ? { size: 'comfortable' as const, scrollY: true }
-        : { showWrapToggle: false }
+        : { showWrapToggle: false, showCopyButton: !hasCommandPreview(block) }
     const toolName = block.tool.name
     const input = block.tool.input
 
@@ -407,7 +408,18 @@ export function ToolDetailDialogContent(props: {
     )
 }
 
-function ToolCardInner(props: ToolCardProps) {
+export function ToolDetails(props: Pick<ToolCardProps, 'api' | 'sessionId' | 'metadata' | 'block'>) {
+    if (!hasCommandPreview(props.block)) return <ToolDetailDialogContent {...props} />
+    return (
+        <HistoryCommand {...props}>
+            {block => <ToolDetailDialogContent block={block} metadata={props.metadata} />}
+        </HistoryCommand>
+    )
+}
+
+// Keep inline history stable, including its permission controls. Only the
+// detail dialog fetches the full command, so it cannot resize earlier rows.
+export const ToolCard = memo(function ToolCard(props: ToolCardProps) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
     const presentation = useMemo(() => getToolPresentation({
@@ -555,7 +567,7 @@ function ToolCardInner(props: ToolCardProps) {
                         <DialogHeader className="text-left">
                             <DialogTitle>{toolTitle}</DialogTitle>
                         </DialogHeader>
-                        <ToolDetailDialogContent block={props.block} metadata={props.metadata} />
+                        <ToolDetails {...props} />
                     </DialogContent>
                 </Dialog>
             </CardHeader>
@@ -649,6 +661,4 @@ function ToolCardInner(props: ToolCardProps) {
             ) : null}
         </Card>
     )
-}
-
-export const ToolCard = memo(ToolCardInner)
+})

@@ -37,6 +37,8 @@ import { queryKeys } from '@/lib/query-keys'
 import { matchesSearchQuery } from '@hamlet/protocol'
 
 type ScrollAnchor = {
+    toolId?: string
+    fallback?: ScrollAnchor
     id: string
     topOffset: number
 }
@@ -221,22 +223,31 @@ export function shouldCancelInitialScrollSettling(
 export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
     const viewportRect = viewport.getBoundingClientRect()
     const messages = Array.from(viewport.querySelectorAll<HTMLElement>(MESSAGE_ANCHOR_SELECTOR))
+    let first: ScrollAnchor | null = null
     for (const message of messages) {
         const rect = message.getBoundingClientRect()
-        if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
-            return {
-                id: message.id,
-                topOffset: rect.top - viewportRect.top
-            }
+        if (rect.top >= viewportRect.bottom) break
+        if (rect.bottom <= viewportRect.top) continue
+        const toolId = message.querySelector<HTMLElement>('[data-history-tool]')?.dataset.historyTool
+        const anchor = { id: message.id, topOffset: rect.top - viewportRect.top, ...(toolId ? { toolId } : {}) }
+        if (first) {
+            first.fallback = anchor
+            break
         }
+        first = anchor
     }
-    return null
+    return first
 }
 
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
-    const target = document.getElementById(anchor.id)
+    let target = document.getElementById(anchor.id)
     if (!target || !viewport.contains(target)) {
-        return false
+        // A lone tool at a page boundary can become part of a collapsed group.
+        const toolId = anchor.toolId
+        const group = toolId && Array.from(viewport.querySelectorAll<HTMLElement>('[data-history-group]'))
+            .find(node => node.dataset.historyGroup?.includes(JSON.stringify(toolId)))
+        target = group ? group.closest<HTMLElement>(MESSAGE_ANCHOR_SELECTOR) : null
+        if (!target) return anchor.fallback ? restoreScrollAnchor(viewport, anchor.fallback) : false
     }
     const viewportRect = viewport.getBoundingClientRect()
     const targetRect = target.getBoundingClientRect()
@@ -687,6 +698,12 @@ export function HappyThread(props: {
     useEffect(() => {
         hasMoreMessagesRef.current = props.hasMoreMessages
     }, [props.hasMoreMessages])
+    // Coverage checks below must see the new loading state in the same commit.
+    // A fast tail sync can invalidate a page and finish in a single render.
+    useEffect(() => {
+        isLoadingMoreRef.current = props.isLoadingMoreMessages
+    }, [props.isLoadingMoreMessages])
+
     useEffect(() => {
         isSyncingTailRef.current = props.isSyncingTail
     }, [props.isSyncingTail])
@@ -1620,10 +1637,6 @@ export function HappyThread(props: {
         settlePendingLoad,
         clearFailureRetryTimer
     ])
-
-    useEffect(() => {
-        isLoadingMoreRef.current = props.isLoadingMoreMessages
-    }, [props.isLoadingMoreMessages])
 
     const showSkeleton = props.isSyncingTail && props.rawMessagesCount === 0
     const handleShareTurn = useCallback((

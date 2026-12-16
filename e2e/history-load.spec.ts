@@ -110,7 +110,7 @@ test('scrolling within the preload area rebases the pending anchor', async ({ pa
 // rows. If the user reverses into that side while the request is in flight,
 // invalidate the obsolete load rather than deleting their visible anchor.
 test('reversing toward newer history cancels a prepend at the row cap', async ({ page }) => {
-    await page.goto('/e2e-fixtures/history-load-fixture.html?slowBefore=1')
+    await page.goto('/e2e-fixtures/history-load-fixture.html?holdBefore=4')
     const viewport = page.locator('.app-scroll-y')
     await expect(viewport).toBeVisible()
     await page.waitForTimeout(3500)
@@ -161,8 +161,8 @@ test('reversing toward newer history cancels a prepend at the row cap', async ({
     const anchorSequence = Number(newerAnchor.id.match(/m-(\d+)/)?.[1])
     expect(anchorSequence).toBeGreaterThan(1000)
 
-    // Wait beyond the fixture's 500ms response delay. The invalidated response
-    // must not apply or trim the capped window.
+    await page.evaluate(() => window.__probe.releaseBefore!())
+    // The invalidated response must not apply or trim the capped window.
     await page.waitForTimeout(1000)
     const afterCancelledLoad = await page.evaluate((anchorId) => {
         const viewport = document.querySelector('.app-scroll-y') as HTMLElement
@@ -254,7 +254,7 @@ test('capped prepend has no post-apply stale-DOM reversal window', async ({ page
 // coverage must automatically issue a fresh request while the user remains
 // near the top.
 test('ordinary tail synchronization re-arms covered history loading', async ({ page }) => {
-    await page.goto('/e2e-fixtures/history-load-fixture.html?slowBefore=1')
+    await page.goto('/e2e-fixtures/history-load-fixture.html?holdBefore=1')
     const viewport = page.locator('.app-scroll-y')
     await expect(viewport).toBeVisible()
     await page.waitForTimeout(3500)
@@ -268,6 +268,7 @@ test('ordinary tail synchronization re-arms covered history loading', async ({ p
 
     await page.evaluate(async () => {
         await window.__probe.refetch()
+        window.__probe.releaseBefore!()
     })
 
     await expect.poll(async () => await page.evaluate(() => ({
@@ -525,7 +526,7 @@ test('an epoch-reset stop does not auto re-arm older requests', async ({ page })
 // Touch users need visible progress before the pull gesture becomes active.
 // Crossing the threshold only arms the action; the request starts on release.
 test('touch pull shows staged feedback and loads older on release', async ({ page }) => {
-    await page.goto('/e2e-fixtures/history-load-fixture.html?epochBump=1&slowBefore=1')
+    await page.goto('/e2e-fixtures/history-load-fixture.html?epochBump=1&slowBefore=1&holdBefore=2')
     const viewport = page.locator('.app-scroll-y')
     await expect(viewport).toBeVisible()
     await page.waitForTimeout(3500)
@@ -569,6 +570,8 @@ test('touch pull shows staged feedback and loads older on release', async ({ pag
         window.__probe.requests.filter((request) => request.direction === 'before').length
     )).toBe(2)
     await expect(page.getByText('Loading…', { exact: true })).toBeVisible()
+    await page.evaluate(() => window.__probe.releaseBefore!())
+    await expect(page.getByText('Loading…', { exact: true })).toBeHidden()
 })
 
 // Regression: scroll/resize signals emitted while a failed page is in backoff
@@ -612,4 +615,23 @@ test('scroll events cannot bypass backoff before an epoch-reset stop', async ({ 
         window.__probe.requests.filter((r) => r.direction === 'before').length
     )
     expect(afterStop).toBe(2)
+})
+
+test('detailed history keeps the reading position and loads full commands only in the dialog', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('hamlet-terminal-tool-display-mode', 'detailed'))
+    await page.goto('/e2e-fixtures/history-load-fixture.html?commandPreview=1')
+    const viewport = page.locator('.app-scroll-y')
+    const anchor = page.getByText('Fixture message 1001', { exact: true })
+    await expect(anchor).toBeAttached()
+    await page.waitForTimeout(3500)
+    await viewport.evaluate(el => { el.scrollTop = 0 })
+    const position = () => anchor.evaluate(el => el.getBoundingClientRect().top)
+    const before = await position()
+    const preview = page.locator('[role="button"]').filter({ hasText: 'fixture-preview' }).last()
+    await expect(preview).toBeAttached({ timeout: 15000 })
+    await expect.poll(async () => Math.abs(await position() - before)).toBeLessThan(3)
+    expect(await page.evaluate(() => window.__probe.commandRequests)).toBe(0)
+    await preview.click()
+    await expect(page.getByRole('dialog')).toContainText('fixture-full-command')
+    expect(await page.evaluate(() => window.__probe.commandRequests)).toBe(1)
 })

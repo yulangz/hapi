@@ -984,6 +984,41 @@ export function syncTailMessages(
     return waitForTailSyncDrain(sessionId, controller, observed)
 }
 
+// One speculative page per mounted conversation. Only a real scroll request
+// may publish it, after capturing the current viewport and checking the epoch.
+type Prefetch = {
+    api: ApiClient
+    before: MessagePosition
+    epoch: number
+    generation: number
+    response: Promise<MessagesResponse | null>
+    controller: AbortController
+}
+const prefetched = new Map<string, Prefetch>()
+
+export function prefetchOlderMessages(api: ApiClient, sessionId: string): (() => void) | undefined {
+    const state = getState(sessionId)
+    const before = readPosition(state.oldestPositionAt, state.oldestPositionSeq)
+    if (!before || !state.hasMore || state.epoch === null || state.isSyncingTail || state.isLoadingMore
+        || prefetched.has(sessionId)) return
+    // At the history cap only the newest cursor needs resetting. The oldest
+    // position is still valid until a tail sync changes the generation.
+    const controller = new AbortController()
+    const entry: Prefetch = {
+        api, before, epoch: state.epoch, generation: state.olderGeneration, controller,
+        response: api.getMessages(sessionId, {
+            beforeAt: before.at, beforeSeq: before.seq, limit: PAGE_SIZE, signal: controller.signal
+        }).catch(() => null)
+    }
+    prefetched.set(sessionId, entry)
+    return () => {
+        if (prefetched.get(sessionId) === entry) {
+            prefetched.delete(sessionId)
+            controller.abort()
+        }
+    }
+}
+
 export async function fetchOlderMessages(
     api: ApiClient,
     sessionId: string,
@@ -1010,7 +1045,16 @@ export async function fetchOlderMessages(
     }))
 
     try {
-        const response = await api.getMessages(sessionId, {
+        const entry = prefetched.get(sessionId)
+        prefetched.delete(sessionId)
+        const matches = entry && entry.api === api && entry.epoch === initial.epoch
+            && entry.generation === initial.olderGeneration && comparePosition(entry.before, before) === 0
+        if (!matches) entry?.controller.abort()
+        const cached = matches ? await entry.response : null
+        if (getState(sessionId).olderGeneration !== generation) {
+            return { kind: 'stopped', reason: 'invalidated' }
+        }
+        const response = cached ?? await api.getMessages(sessionId, {
             beforeAt: before.at,
             beforeSeq: before.seq,
             limit: PAGE_SIZE
@@ -1162,6 +1206,8 @@ export function subscribeMessageWindow(sessionId: string, listener: () => void):
 export function clearMessageWindow(sessionId: string): void {
     tailSyncControllers.delete(sessionId)
     clearPersistedState(sessionId)
+    prefetched.get(sessionId)?.controller.abort()
+    prefetched.delete(sessionId)
     const previous = states.get(sessionId)
     if (!previous) return
     setState(sessionId, {
