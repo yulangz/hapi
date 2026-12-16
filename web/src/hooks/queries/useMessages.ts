@@ -5,6 +5,7 @@ import {
     activateMessageWindow,
     cancelOlderMessageLoad,
     fetchOlderMessages,
+    prefetchOlderMessages,
     getMessageWindowState,
     setMessageViewMode,
     subscribeMessageWindow,
@@ -30,7 +31,7 @@ export const EMPTY_STATE: MessageWindowState = {
     tailRevision: 0,
 }
 
-export function useMessages(api: ApiClient | null, sessionId: string | null): {
+export function useMessages(api: ApiClient | null, sessionId: string | null, options: { prefetch?: boolean } = {}): {
     messages: DecryptedMessage[]
     warning: string | null
     isSyncingTail: boolean
@@ -65,6 +66,13 @@ export function useMessages(api: ApiClient | null, sessionId: string | null): {
             void syncTailMessages(api, sessionId)
         }
     }, [api, sessionId])
+
+    const canPrefetch = options.prefetch !== false && state.hasMore && !state.isSyncingTail
+        && !state.isLoadingMore && !state.warning
+    useEffect(() => {
+        if (!canPrefetch || !api || !sessionId) return
+        return prefetchOlderMessages(api, sessionId)
+    }, [api, sessionId, canPrefetch, state.epoch, state.oldestSeq, state.historyVersion])
 
     const loadMore = useCallback(async (onBeforeApply?: (historyVersion: number) => boolean) => {
         if (!api || !sessionId) {

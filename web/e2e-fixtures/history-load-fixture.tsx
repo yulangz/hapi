@@ -28,6 +28,7 @@ const BASE_AT = 1_700_000_000_000
 
 type Probe = {
     requests: { direction: string; beforeSeq: number | null; limit: number | undefined; at: number }[]
+    releaseBefore?: () => void
     loadMore: () => Promise<unknown>
     refetch: () => Promise<void>
     windowState: () => { messageCount: number; oldestSeq: number | null; newestSeq: number | null }
@@ -75,6 +76,9 @@ const failBeforeCount = Number(fixtureParams.get('failBefore') ?? '0')
 const filteredOlder = fixtureParams.has('filteredOlder')
 const epochBump = fixtureParams.has('epochBump')
 const coldInitial = fixtureParams.has('coldInitial')
+// Hold a specific request until the test has performed an in-flight action.
+// Rendering hundreds of rows under tracing can take longer than a fixed delay.
+const holdBefore = Number(fixtureParams.get('holdBefore'))
 const slowBefore = fixtureParams.has('slowBefore')
 let beforeAttempts = 0
 
@@ -135,6 +139,14 @@ const fakeApi = {
             limit: query.limit,
             at: Date.now()
         })
+        if (direction === 'before' && beforeAttempts + 1 === holdBefore) {
+            await new Promise<void>(resolve => {
+                window.__probe.releaseBefore = () => {
+                    delete window.__probe.releaseBefore
+                    resolve()
+                }
+            })
+        }
         // Small async delay to mimic latency. Some tests deliberately keep an
         // older request in flight while a normal tail synchronization runs.
         await new Promise((resolve) => setTimeout(
@@ -221,7 +233,11 @@ function FixtureThread() {
         cancelLoadMore,
         refetch,
         setViewMode
-    } = useMessages(fakeApi, SESSION_ID)
+    } = useMessages(fakeApi, SESSION_ID, {
+        // Gesture/backoff scenarios need a cache miss. Cold-open and prefetch
+        // scenarios exercise the production look-ahead path.
+        prefetch: coldInitial || fixtureParams.has('prefetch')
+    })
 
     window.__probe.loadMore = loadMore
     window.__probe.refetch = refetch

@@ -366,9 +366,17 @@ export class ApiClient {
         )
     }
 
+    async getHistoryCommand(sessionId: string, messageId: string, signal: AbortSignal) {
+        return this.request<{ callId: string; key: 'input' | 'output'; body: Record<string, unknown> }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/command`,
+            { signal }
+        )
+    }
+
     async getMessages(
         sessionId: string,
         options: {
+            signal?: AbortSignal
             beforeSeq?: number | null
             beforeAt?: number | null
             afterSeq?: number | null
@@ -381,6 +389,7 @@ export class ApiClient {
     ): Promise<MessagesResponse> {
         const params = new URLSearchParams()
         if (options.beforeAt !== undefined && options.beforeAt !== null) {
+            params.set('historyPreview', '1')
             params.set('beforeAt', `${options.beforeAt}`)
         }
         if (options.beforeSeq !== undefined && options.beforeSeq !== null) {
@@ -407,7 +416,7 @@ export class ApiClient {
 
         const qs = params.toString()
         const url = `/api/sessions/${encodeURIComponent(sessionId)}/messages${qs ? `?${qs}` : ''}`
-        return await this.request<MessagesResponse>(url)
+        return await this.request<MessagesResponse>(url, { signal: options.signal })
     }
 
     async getGitStatus(sessionId: string): Promise<GitCommandResponse> {

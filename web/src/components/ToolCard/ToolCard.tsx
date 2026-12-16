@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { CodeBlock } from '@/components/CodeBlock'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { hasCommandPreview, HistoryCommand } from './HistoryCommand'
 import { PermissionFooter } from '@/components/ToolCard/PermissionFooter'
 import { CodexPlanFooter } from '@/components/ToolCard/CodexPlanFooter'
 import { AskUserQuestionFooter } from '@/components/ToolCard/AskUserQuestionFooter'
@@ -407,6 +408,15 @@ export function ToolDetailDialogContent(props: {
     )
 }
 
+export function ToolDetails(props: Pick<ToolCardProps, 'api' | 'sessionId' | 'metadata' | 'block'>) {
+    if (!hasCommandPreview(props.block)) return <ToolDetailDialogContent {...props} />
+    return (
+        <HistoryCommand {...props}>
+            {block => <ToolDetailDialogContent block={block} metadata={props.metadata} />}
+        </HistoryCommand>
+    )
+}
+
 function ToolCardInner(props: ToolCardProps) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
@@ -555,7 +565,7 @@ function ToolCardInner(props: ToolCardProps) {
                         <DialogHeader className="text-left">
                             <DialogTitle>{toolTitle}</DialogTitle>
                         </DialogHeader>
-                        <ToolDetailDialogContent block={props.block} metadata={props.metadata} />
+                        <ToolDetails {...props} />
                     </DialogContent>
                 </Dialog>
             </CardHeader>
@@ -651,4 +661,10 @@ function ToolCardInner(props: ToolCardProps) {
     )
 }
 
-export const ToolCard = memo(ToolCardInner)
+export const ToolCard = memo(function ToolCard(props: ToolCardProps) {
+    if (hasCommandPreview(props.block) && (props.terminalToolDisplayMode === 'detailed'
+        || props.block.tool.permission?.status === 'pending' || props.block.tool.name !== 'CodexBash')) {
+        return <HistoryCommand {...props}>{block => <ToolCardInner {...props} block={block} />}</HistoryCommand>
+    }
+    return <ToolCardInner {...props} />
+})

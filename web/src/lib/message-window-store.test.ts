@@ -9,6 +9,7 @@ import {
     appendOptimisticMessage,
     clearMessageWindow,
     fetchOlderMessages,
+    prefetchOlderMessages,
     getMessageWindowState,
     getQueuedReconcileCandidateLocalIds,
     ingestIncomingMessages,
@@ -1644,4 +1645,70 @@ describe('Codex phase corrections', () => {
         expect(state.oldestSeq).toBe(1)
         expect(state.newestSeq).toBe(1)
     })
+})
+
+describe('history prefetch', () => {
+    const latest = latestResponse([makeAgentMessage({ id: 'new', seq: 2, at: 2 })], {
+        hasMore: true, nextBeforeAt: 2, nextBeforeSeq: 2
+    })
+    const older = beforeResponse([makeAgentMessage({ id: 'old', seq: 1, at: 1 })], {
+        nextBeforeAt: 1, nextBeforeSeq: 1
+    })
+
+    it('shares an in-flight request and only publishes on scroll', async () => {
+        const id = sessionId('prefetch-inflight')
+        const request = deferred<MessagesResponse>()
+        const get = vi.fn().mockResolvedValueOnce(latest).mockReturnValueOnce(request.promise)
+        const api = createApi(get)
+        await syncTailMessages(api, id)
+        const release = prefetchOlderMessages(api, id)
+        expect(getMessageWindowState(id).isLoadingMore).toBe(false)
+        expect(getMessageWindowState(id).messages).toHaveLength(1)
+        const load = fetchOlderMessages(api, id)
+        release?.()
+        expect(get.mock.calls[1][1].signal.aborted).toBe(false)
+        request.resolve(older)
+        expect((await load).kind).toBe('applied')
+        expect(get).toHaveBeenCalledTimes(2)
+        expect(getMessageWindowState(id).messages.map(m => m.id)).toEqual(['old', 'new'])
+    })
+
+    it('discards failed or abandoned speculation and permits a fresh request', async () => {
+        const id = sessionId('prefetch-retry')
+        const get = vi.fn().mockResolvedValueOnce(latest).mockResolvedValueOnce(older)
+            .mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(older)
+        const api = createApi(get)
+        await syncTailMessages(api, id)
+        prefetchOlderMessages(api, id)?.()
+        expect(get.mock.calls[1][1].signal.aborted).toBe(true)
+        prefetchOlderMessages(api, id)
+        expect((await fetchOlderMessages(api, id)).kind).toBe('applied')
+        expect(get).toHaveBeenCalledTimes(4)
+    })
+})
+
+it('prefetches past the 800-row cap without replacing the window or skipping a page', async () => {
+    const id = sessionId('prefetch-cap')
+    const get = vi.fn(async (_id: string, options: { beforeSeq?: number }) => {
+        const end = options.beforeSeq ?? 1201
+        const start = end - 200
+        const rows = Array.from({ length: 200 }, (_, index) =>
+            makeAgentMessage({ id: String(start + index), seq: start + index, at: start + index }))
+        const cursor = { nextBeforeAt: start, nextBeforeSeq: start, hasMore: start > 1 }
+        return options.beforeSeq ? beforeResponse(rows, cursor) : latestResponse(rows, cursor)
+    })
+    const api = createApi(get as ApiClient['getMessages'])
+    await syncTailMessages(api, id)
+    setMessageViewMode(id, 'history')
+    for (let page = 0; page < 4; page++) await fetchOlderMessages(api, id)
+    expect(getMessageWindowState(id).oldestSeq).toBe(201)
+    const release = prefetchOlderMessages(api, id)
+    expect(get).toHaveBeenCalledTimes(6)
+    expect(getMessageWindowState(id).oldestSeq).toBe(201)
+    await fetchOlderMessages(api, id)
+    release?.()
+    expect(get).toHaveBeenCalledTimes(6)
+    expect(getMessageWindowState(id).messages.map(m => m.seq)).toEqual(
+        Array.from({ length: 800 }, (_, index) => index + 1)
+    )
 })

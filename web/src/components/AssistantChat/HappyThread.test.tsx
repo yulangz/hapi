@@ -547,3 +547,22 @@ describe('share turn snapshots', () => {
         expect(prependMissingUserSnapshot([user], fallback)).toEqual([user])
     })
 })
+
+it('keeps a lone tool anchored after an older page folds it into a group', () => {
+    const viewport = document.createElement('div')
+    viewport.innerHTML = '<div class="happy-thread-messages"><div id="one"><div data-history-tool="tool 1"></div></div></div>'
+    document.body.append(viewport)
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect({ top: 100, bottom: 500 }))
+    const row = viewport.querySelector<HTMLElement>('#one')!
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(rect({ top: 110, bottom: 160 }))
+    const anchor = captureScrollAnchor(viewport)!
+    row.id = 'group'
+    row.firstElementChild!.remove()
+    const group = document.createElement('div')
+    group.dataset.historyGroup = JSON.stringify(['tool 0', 'tool 1'])
+    row.append(group)
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(rect({ top: 260, bottom: 360 }))
+    expect(restoreScrollAnchor(viewport, anchor)).toBe(true)
+    expect(viewport.scrollTop).toBe(150)
+    viewport.remove()
+})
