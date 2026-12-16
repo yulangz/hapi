@@ -551,6 +551,16 @@ describe('web history preview', () => {
         expect((await app.request('/api/sessions/session-1/messages/unknown/command')).status).toBe(404)
     })
 
+    it('preserves row order and JSON escaping, and leaves latest requests lossless', async () => {
+        const second = { ...row, id: 'm2', seq: 2, content: { text: '中文 "quoted"\n' } }
+        const { app } = createApp({ getMessagesPage: () => ({ messages: [row, second], page }) })
+        const response = await app.request(url + '&historyPreview=1')
+        expect(response.headers.get('content-type')).toContain('application/json')
+        expect(await response.json()).toEqual({ messages: [expect.objectContaining({ id: 'm1' }), second], page })
+        const latest = await app.request('/api/sessions/session-1/messages?historyPreview=1')
+        expect(await latest.json()).toEqual({ messages: [row, second], page })
+    })
+
     it('reads compressed command output by session and message ID only', async () => {
         const store = new Store(':memory:')
         const session = store.sessions.getOrCreateSession('one', { path: '/one' }, null, 'default')

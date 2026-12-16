@@ -28,6 +28,7 @@ const BASE_AT = 1_700_000_000_000
 
 type Probe = {
     requests: { direction: string; beforeSeq: number | null; limit: number | undefined; at: number }[]
+    commandRequests: number
     releaseBefore?: () => void
     loadMore: () => Promise<unknown>
     refetch: () => Promise<void>
@@ -42,6 +43,7 @@ declare global {
 
 window.__probe = {
     requests: [],
+    commandRequests: 0,
     loadMore: async () => {},
     refetch: async () => {},
     windowState: () => {
@@ -84,6 +86,15 @@ let beforeAttempts = 0
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (fixtureParams.has('commandPreview') && seq === TOTAL_MESSAGES - 200) {
+        return {
+            id: `m-${seq}`, seq, localId: null, createdAt: BASE_AT + seq, invokedAt: BASE_AT + seq,
+            content: { role: 'agent', content: { type: 'codex', data: {
+                type: 'tool-call', name: 'CodexBash', callId: 'history-command',
+                input: { command: 'fixture-preview…', __hamletHistoryId: `m-${seq}` }
+            } } }
+        } as DecryptedMessage
+    }
     const filtered = filteredOlder && seq <= TOTAL_MESSAGES - 200
     return {
         id: `m-${seq}`,
@@ -121,6 +132,10 @@ function pageFrom(messages: DecryptedMessage[], overrides: Partial<MessagesRespo
 }
 
 const fakeApi = {
+    getHistoryCommand: async () => {
+        window.__probe.commandRequests++
+        return { callId: 'history-command', key: 'input', body: { command: 'fixture-full-command' } }
+    },
     getMessages: async (_sessionId: string, query: {
         limit?: number
         beforeAt?: number | null

@@ -40,24 +40,23 @@ function preview(message: DecryptedMessage): DecryptedMessage {
     return { ...message, content: { ...content, content: { ...content.content, data: { ...data, [key]: summary } } } }
 }
 
-export function historyPreview(response: MessagesResponse): MessagesResponse {
+// Reuse the encoded rows for the response after counting their UTF-8 bytes.
+export function serializeHistoryPreview(response: MessagesResponse): string {
     const { messages, page } = response
-    if (page.direction !== 'before') return response
-    const kept: DecryptedMessage[] = []
+    if (page.direction !== 'before') return JSON.stringify(response)
+    const rows: string[] = []
     let bytes = 0
-    // Walk back from the request cursor. Always deliver one row so even an
-    // oversized attachment cannot stall pagination.
+    // Always deliver one row so even an oversized attachment makes progress.
     for (let i = messages.length - 1; i >= 0; i--) {
-        const row = preview(messages[i])
-        bytes += Buffer.byteLength(JSON.stringify(row))
-        if (bytes > PAGE_BYTES && kept.length) break
-        kept.push(row)
+        const row = JSON.stringify(preview(messages[i]))
+        bytes += Buffer.byteLength(row)
+        if (bytes > PAGE_BYTES && rows.length) break
+        rows.push(row)
+        if (bytes >= PAGE_BYTES) break
     }
-    kept.reverse()
-    if (kept.length === messages.length) return { messages: kept, page }
-    const oldest = kept[0]
-    return {
-        messages: kept,
-        page: { ...page, hasMore: true, nextBeforeAt: oldest.invokedAt ?? oldest.createdAt, nextBeforeSeq: oldest.seq }
+    const oldest = messages[messages.length - rows.length]
+    const cursor = rows.length === messages.length ? page : {
+        ...page, hasMore: true, nextBeforeAt: oldest.invokedAt ?? oldest.createdAt, nextBeforeSeq: oldest.seq
     }
+    return `{"messages":[${rows.reverse().join(',')}],"page":${JSON.stringify(cursor)}}`
 }

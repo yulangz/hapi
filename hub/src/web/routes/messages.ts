@@ -1,9 +1,9 @@
-import { commandPayload, historyPreview } from './historyPreview'
 import { Hono } from 'hono'
 import { MessagesQuerySchema, QueuedStateRequestSchema, SendMessageRequestSchema } from '@hamlet/protocol'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
+import { commandPayload, serializeHistoryPreview } from './historyPreview'
 
 export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
@@ -42,7 +42,11 @@ export function createMessagesRoutes(getSyncEngine: () => SyncEngine | null): Ho
             until,
             epoch: parsed.data.epoch ?? null
         })
-        return c.json(before && c.req.query('historyPreview') === '1' ? historyPreview(response) : response)
+        // Latest and live pages retain complete commands for active tools.
+        if (before && c.req.query('historyPreview') === '1') {
+            return c.body(serializeHistoryPreview(response), 200, { 'Content-Type': 'application/json' })
+        }
+        return c.json(response)
     })
 
     app.get('/sessions/:id/messages/:messageId/command', (c) => {

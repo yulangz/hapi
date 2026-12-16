@@ -274,7 +274,7 @@ function renderToolInput(block: ToolCallBlock, surface: 'inline' | 'dialog' = 'i
     // dialog surface (button-free) keeps the toggle.
     const codeBlockSurfaceProps = surface === 'dialog'
         ? { size: 'comfortable' as const, scrollY: true }
-        : { showWrapToggle: false }
+        : { showWrapToggle: false, showCopyButton: !hasCommandPreview(block) }
     const toolName = block.tool.name
     const input = block.tool.input
 
@@ -417,7 +417,9 @@ export function ToolDetails(props: Pick<ToolCardProps, 'api' | 'sessionId' | 'me
     )
 }
 
-function ToolCardInner(props: ToolCardProps) {
+// Keep inline history stable, including its permission controls. Only the
+// detail dialog fetches the full command, so it cannot resize earlier rows.
+export const ToolCard = memo(function ToolCard(props: ToolCardProps) {
     const { t } = useTranslation()
     const [detailsOpen, setDetailsOpen] = useState(false)
     const presentation = useMemo(() => getToolPresentation({
@@ -659,12 +661,4 @@ function ToolCardInner(props: ToolCardProps) {
             ) : null}
         </Card>
     )
-}
-
-export const ToolCard = memo(function ToolCard(props: ToolCardProps) {
-    if (hasCommandPreview(props.block) && (props.terminalToolDisplayMode === 'detailed'
-        || props.block.tool.permission?.status === 'pending' || props.block.tool.name !== 'CodexBash')) {
-        return <HistoryCommand {...props}>{block => <ToolCardInner {...props} block={block} />}</HistoryCommand>
-    }
-    return <ToolCardInner {...props} />
 })
