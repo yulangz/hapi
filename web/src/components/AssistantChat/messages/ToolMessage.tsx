@@ -345,6 +345,7 @@ export function HappyToolMessage(props: ToolCallMessagePartProps) {
     if (isToolGroupBlock(artifact)) {
         return (
             <div data-hamlet-share-exclude="true" className="py-1 min-w-0 max-w-full overflow-x-hidden"
+                data-history-tool={artifact.firstToolId}
                 data-history-group={JSON.stringify(artifact.tools.map(item => item.id))}>
                 <ToolGroupCard
                     block={artifact}
