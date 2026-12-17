@@ -10,7 +10,7 @@ import { useMessages } from '../src/hooks/queries/useMessages'
 import { normalizeDecryptedMessage } from '../src/chat/normalize'
 import { reduceChatBlocks } from '../src/chat/reducer'
 import { reconcileChatBlocks } from '../src/chat/reconcile'
-import { buildVisibleChatBlocks } from '../src/chat/toolGroups'
+import { buildVisibleChatBlocks, isToolGroupBlock, type ToolGroupBlock } from '../src/chat/toolGroups'
 import { isQueuedForInvocation } from '../src/lib/messages'
 import { useHappyRuntime } from '../src/lib/assistant-runtime'
 import { HappyThread } from '../src/components/AssistantChat/HappyThread'
@@ -86,6 +86,16 @@ let beforeAttempts = 0
 
 const allMessages: DecryptedMessage[] = Array.from({ length: TOTAL_MESSAGES }, (_, index) => {
     const seq = index + 1
+    if (fixtureParams.has('toolRun') && seq <= TOTAL_MESSAGES - 200) {
+        const callId = 'command-' + Math.ceil(seq / 2)
+        const data = seq % 2
+            ? { type: 'tool-call', name: 'CodexBash', callId, input: { command: 'echo ' + seq } }
+            : { type: 'tool-call-result', callId, output: { stdout: 'ok' } }
+        return {
+            id: `m-${seq}`, seq, localId: null, createdAt: BASE_AT + seq, invokedAt: BASE_AT + seq,
+            content: { role: 'agent', content: { type: 'codex', data } }
+        } as DecryptedMessage
+    }
     if (fixtureParams.has('commandPreview') && seq === TOTAL_MESSAGES - 200) {
         return {
             id: `m-${seq}`, seq, localId: null, createdAt: BASE_AT + seq, invokedAt: BASE_AT + seq,
@@ -275,10 +285,13 @@ function FixtureThread() {
         [reduced.blocks]
     )
     blocksByIdRef.current = reconciled.byId
+    const groups = useRef<ToolGroupBlock[]>([])
     const visibleBlocks = useMemo(
-        () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: hasMore }),
+        () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: hasMore, previousGroups: groups.current }),
         [reconciled.blocks, hasMore]
     )
+
+    groups.current = visibleBlocks.filter(isToolGroupBlock)
 
     const runtime = useHappyRuntime({
         session: fakeSession,

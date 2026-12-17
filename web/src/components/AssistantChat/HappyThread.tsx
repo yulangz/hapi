@@ -38,6 +38,7 @@ import { matchesSearchQuery } from '@hamlet/protocol'
 
 type ScrollAnchor = {
     toolId?: string
+    cardOffset?: number
     fallback?: ScrollAnchor
     id: string
     topOffset: number
@@ -228,8 +229,18 @@ export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null 
         const rect = message.getBoundingClientRect()
         if (rect.top >= viewportRect.bottom) break
         if (rect.bottom <= viewportRect.top) continue
-        const toolId = message.querySelector<HTMLElement>('[data-history-tool]')?.dataset.historyTool
-        const anchor = { id: message.id, topOffset: rect.top - viewportRect.top, ...(toolId ? { toolId } : {}) }
+        // assistant-ui joins consecutive tool cards into a single message.
+        // At the window cap its height may be unchanged even as both ends move.
+        const anchor: ScrollAnchor = { id: message.id, topOffset: rect.top - viewportRect.top }
+        for (const card of Array.from(message.querySelectorAll<HTMLElement>('[data-history-tool]'))) {
+            const cardRect = card.getBoundingClientRect()
+            if (cardRect.top >= viewportRect.bottom) break
+            if (cardRect.bottom <= viewportRect.top) continue
+            anchor.toolId = card.dataset.historyTool
+            anchor.cardOffset = cardRect.top - viewportRect.top
+            break
+        }
+        anchor.toolId ??= message.querySelector<HTMLElement>('[data-history-tool]')?.dataset.historyTool
         if (first) {
             first.fallback = anchor
             break
@@ -240,13 +251,17 @@ export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null 
 }
 
 export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor): boolean {
+    const toolId = anchor.toolId
+    const card = toolId && Array.from(viewport.querySelectorAll<HTMLElement>('[data-history-group], [data-history-tool]'))
+        .find(node => node.dataset.historyTool === toolId
+            || node.dataset.historyGroup?.includes(JSON.stringify(toolId)))
+    if (card && anchor.cardOffset !== undefined) {
+        viewport.scrollTop += card.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.cardOffset
+        return true
+    }
     let target = document.getElementById(anchor.id)
     if (!target || !viewport.contains(target)) {
-        // A lone tool at a page boundary can become part of a collapsed group.
-        const toolId = anchor.toolId
-        const group = toolId && Array.from(viewport.querySelectorAll<HTMLElement>('[data-history-group]'))
-            .find(node => node.dataset.historyGroup?.includes(JSON.stringify(toolId)))
-        target = group ? group.closest<HTMLElement>(MESSAGE_ANCHOR_SELECTOR) : null
+        target = card ? card.closest<HTMLElement>(MESSAGE_ANCHOR_SELECTOR) : null
         if (!target) return anchor.fallback ? restoreScrollAnchor(viewport, anchor.fallback) : false
     }
     const viewportRect = viewport.getBoundingClientRect()
@@ -899,6 +914,13 @@ export function HappyThread(props: {
             }
 
             if (intent.isNearBottom) {
+                // A prepend can evict tall newer rows and clamp scrollTop to
+                // the new bottom. Only a downward scroll should resume live
+                // following, otherwise a tail reset discards the page just read.
+                if (!atBottomRef.current && !intent.isScrollingDown && !tailScrollInProgressRef.current) {
+                    setShowScrollToBottom(true)
+                    return
+                }
                 tailScrollInProgressRef.current = false
                 setShowScrollToBottom(false)
                 setAutoScrollMode(true)
@@ -1031,9 +1053,13 @@ export function HappyThread(props: {
             }
             lastWheelAt = now
             wheelIntentUntil = now + WHEEL_GESTURE_GAP_MS
-            if (!needsViewportCoverageRef.current() || wheelLatched) {
+            if (!needsViewportCoverageRef.current()) {
+                // A continuous swipe can cross an entire newly inserted page
+                // without a gesture gap. Allow the next approach to load it.
+                wheelLatched = false
                 return
             }
+            if (wheelLatched) return
             wheelLatched = true
             void requestOlderRef.current('user')
         }
@@ -1612,6 +1638,9 @@ export function HappyThread(props: {
                 return
             }
             lastScrollTopRef.current = viewport.scrollTop
+            if (!atBottomRef.current) {
+                setShowScrollToBottom(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= AUTO_SCROLL_RESUME_THRESHOLD_PX)
+            }
             pendingScrollRef.current = null
             clearFailureRetryTimer()
             historyLoaderRef.current = {

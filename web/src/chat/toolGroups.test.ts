@@ -504,3 +504,15 @@ describe('buildVisibleChatBlocks', () => {
         expect(isToolGroupBlock(previous[0]) && isToolGroupBlock(next[0]) && previous[0].id === next[0].id).toBe(true)
     })
 })
+
+it('keeps long tool runs bounded and preserves existing cards across window shifts', () => {
+    const tools = Array.from({ length: 500 }, (_, i) => makeToolBlock(String(i), 'Bash', { command: 'pwd' }))
+    const previous = buildVisibleChatBlocks(tools.slice(100), { hasMoreMessages: true }).filter(isToolGroupBlock)
+    const next = buildVisibleChatBlocks(tools.slice(0, 400), { hasMoreMessages: true, previousGroups: previous })
+    const groups = next.filter(isToolGroupBlock)
+    expect(groups.length).toBeGreaterThan(20)
+    expect(new Set(next.map(block => block.id)).size).toBe(next.length)
+    expect(groups.every(group => group.tools.length <= 12)).toBe(true)
+    expect(next.flatMap(block => isToolGroupBlock(block) ? block.tools : [block])).toEqual(tools.slice(0, 400))
+    expect(groups.find(group => group.id === previous[0].id)?.tools).toEqual(previous[0].tools)
+})

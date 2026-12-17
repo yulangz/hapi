@@ -239,6 +239,10 @@ function getGroupingFamily(block: ToolCallBlock): 'default' | 'codex-exploration
     return isCodexExplorationTool(block) ? 'codex-exploration' : 'default'
 }
 
+// A long uninterrupted run can span more than the entire history window.
+// Bound each collapsed card so prepending a page still adds scrollable content.
+const MAX_TOOLS_PER_GROUP = 12
+
 function createToolGroupId(
     tools: ToolCallBlock[],
     needsOlderHistory: boolean,
@@ -247,7 +251,10 @@ function createToolGroupId(
     const firstToolId = tools[0]?.id ?? 'unknown'
     const lastToolId = tools[tools.length - 1]?.id ?? firstToolId
 
-    const previous = previousGroups.find((group) => group.firstToolId === firstToolId || group.lastToolId === lastToolId)
+    const previous = previousGroups.find(group =>
+        (group.firstToolId === firstToolId || group.lastToolId === lastToolId)
+        && tools.some(tool => group.id === `tool-group:${tool.id}`)
+    )
     if (previous) {
         return previous.id
     }
@@ -267,6 +274,7 @@ export function buildVisibleChatBlocks(
 ): VisibleChatBlock[] {
     const visibleBlocks: VisibleChatBlock[] = []
     const previousGroups = options.previousGroups ?? []
+    const previousSizes = new Map(previousGroups.map(group => [group.firstToolId, group.tools.length]))
 
     for (let index = 0; index < blocks.length; index += 1) {
         const block = blocks[index]
@@ -282,11 +290,14 @@ export function buildVisibleChatBlocks(
 
         const tools: ToolCallBlock[] = [block]
         let cursor = index + 1
-        while (cursor < blocks.length) {
+        while (cursor < blocks.length && tools.length < MAX_TOOLS_PER_GROUP) {
             const candidate = blocks[cursor]
             if (candidate.kind !== 'tool-call' || getGroupingFamily(candidate) !== groupingFamily) {
                 break
             }
+            // Prepending a partial batch must not split an existing card and
+            // move all of its following boundaries, including an open card.
+            if (tools.length + (previousSizes.get(candidate.id) ?? 0) > MAX_TOOLS_PER_GROUP) break
             tools.push(candidate)
             cursor += 1
         }

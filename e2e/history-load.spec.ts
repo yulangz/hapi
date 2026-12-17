@@ -635,3 +635,31 @@ test('detailed history keeps the reading position and loads full commands only i
     await expect(page.getByRole('dialog')).toContainText('fixture-full-command')
     expect(await page.evaluate(() => window.__probe.commandRequests)).toBe(1)
 })
+
+for (const height of [720, 4000]) {
+    test(`scrolls through tool-only pages past the row cap without returning to the tail (height ${height})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height })
+        await page.goto('/e2e-fixtures/history-load-fixture.html?toolRun=1&prefetch=1')
+        const viewport = page.locator('.chat-scroll-y')
+        await expect(viewport).toBeVisible()
+        await page.waitForTimeout(2200)
+        await viewport.hover()
+        for (const oldest of [801, 601, 401, 201, 1]) {
+            await page.mouse.wheel(0, -100000)
+            await expect.poll(() => page.evaluate(() => window.__probe.windowState().oldestSeq)).toBe(oldest)
+            if (height === 720 || oldest > 201) {
+                await expect.poll(() => viewport.evaluate(el => el.scrollTop)).toBeGreaterThan(200)
+            } else {
+                // The new window fits entirely on screen. A scroll event at the
+                // clamped bottom must not be mistaken for a jump to the live tail.
+                await expect.poll(() => viewport.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0)
+                await viewport.dispatchEvent('scroll')
+            }
+            await page.waitForTimeout(350)
+            expect(await page.evaluate(() => window.__probe.windowState().oldestSeq)).toBe(oldest)
+        }
+        expect(await page.evaluate(() => window.__probe.windowState().newestSeq)).toBe(800)
+        expect(await page.locator('[data-history-group]').count()).toBeGreaterThan(20)
+        expect(await page.evaluate(() => window.__probe.requests.filter(r => r.direction === 'latest').length)).toBe(1)
+    })
+}
