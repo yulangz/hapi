@@ -60,6 +60,7 @@ async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
     const directory = await mkdtemp('/tmp/hamlet-shared-root-');
     let state: AgentState = { steeringActive: true };
     let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex' };
+    let user!: (message: { content: { text: string } }, id: string) => void;
     let reconnect: (() => void) | null = null;
     const updateState = vi.fn((fn: (value: AgentState) => AgentState) => { state = fn(state); });
     const rpc = new Map<string, (raw: unknown) => Promise<unknown>>();
@@ -68,7 +69,7 @@ async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
         sessionId: 'sid', getMetadata: () => metadata,
         updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
         updateAgentState: updateState, keepAlive,
-        onUserMessage() {}, onCancelQueuedMessage() {}, onRetryQueuedMessage() {},
+        onUserMessage(fn: typeof user) { user = fn; }, onCancelQueuedMessage() {}, onRetryQueuedMessage() {},
         onReconnect: (fn: (() => void) | null) => { reconnect = fn; },
         rpcHandlerManager: { registerHandler: (name: string, handler: (raw: unknown) => Promise<unknown>) => rpc.set(name, handler) },
         sendSessionEvent() {}, sendAgentMessage: send, emitSessionReady() {},
@@ -90,7 +91,7 @@ async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
         notify(method: string, params: unknown): void;
         abandoned(): void;
     };
-    return { root, native, rpc, send, metadata: () => metadata, state: () => state, updateState, reconnect: () => reconnect?.() };
+    return { root, native, rpc, send, user, metadata: () => metadata, state: () => state, updateState, reconnect: () => reconnect?.() };
 }
 
 async function completePlan(f: Awaited<ReturnType<typeof fixture>>, status = 'completed') {
@@ -436,4 +437,74 @@ describe('shared steering availability', () => {
             await vi.waitFor(() => expect(requests).toHaveBeenCalledWith('thread/list', expect.any(Object)));
         } finally { release({ data: [] }); }
     });
+});
+
+describe('shared Codex 429 recovery', () => {
+    afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+    async function setup() {
+        const f = await fixture();
+        await f.root.activate();
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        function fail(id: string, error: unknown = { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } }) {
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id } });
+            const event = { threadId: 'thread', turn: { id, status: 'failed', error } };
+            f.native.notify('turn/completed', event);
+            f.native.notify('turn/completed', event);
+        }
+        return { ...f, fail };
+    }
+
+    it('sends only 继续 on the same thread and stops after five consecutive retries', async () => {
+        const f = await setup();
+        const added = vi.spyOn(f.root.client, 'request');
+        for (const [index, delay] of [30, 60, 120, 240, 300].entries()) {
+            f.fail(String(index));
+            await vi.advanceTimersByTimeAsync(delay * 1000 - 1);
+            expect(f.native.queue).toHaveLength(0);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+            const next = f.native.queue.shift()!;
+            expect(next.input).toEqual([expect.objectContaining({ type: 'text', text: '继续' })]);
+            expect(next.clientUserMessageId).toBe(`codex-retry:${index}`);
+        }
+        f.fail('last');
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(added.mock.calls.filter(([method]) => method === 'thread/queue/add')).toHaveLength(5);
+    });
+
+    it('lets new Web input supersede a scheduled retry', async () => {
+        const f = await setup();
+        f.fail('limited');
+        f.user({ content: { text: 'new request' } }, 'web');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.waitFor(() => expect(f.native.queue.map(item => item.clientUserMessageId)).toEqual(['web']));
+    });
+
+    it('honors a stop racing with a terminal failure', async () => {
+        const f = await setup();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'limited' } });
+        await f.rpc.get(RPC_METHODS.Abort)!({});
+        const notice = vi.spyOn(f.root.session, 'sendSessionEvent');
+        f.native.notify('turn/completed', { threadId: 'thread', turn: {
+            id: 'limited', status: 'failed', error: { message: '429 Too Many Requests' }
+        } });
+        expect(notice).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('retry') }));
+    });
+
+    it.each(['abort', 'terminal', 'queued', 'close', 'disabled', 'other error', 'archive'] as const)(
+        'does not retry after %s', async reason => {
+            if (reason === 'disabled') vi.stubEnv('HAMLET_CODEX_AUTO_RETRY', 'false');
+            const f = await setup();
+            const requests = vi.spyOn(f.root.client, 'request');
+            f.fail('original', { message: reason === 'other error' ? 'HTTP 503' : 'last status: 429 Too Many Requests' });
+            if (reason === 'abort') await f.rpc.get(RPC_METHODS.Abort)!({});
+            if (reason === 'terminal') f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'user' } });
+            if (reason === 'queued') f.native.queue.push({ id: 'n', clientUserMessageId: 'user', input: [] });
+            if (reason === 'close') await f.root.close(false);
+            if (reason === 'archive') f.native.notify('thread/archived', { threadId: 'thread' });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(requests.mock.calls.some(([method]) => method === 'thread/queue/add')).toBe(false);
+        });
 });

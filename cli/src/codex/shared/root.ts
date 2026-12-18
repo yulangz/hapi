@@ -18,6 +18,7 @@ import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig'
 import { resolveCodexSlashCommand } from '../utils/slashCommands';
 import { parseReasoningEffortValue } from '../utils/reasoningEffort';
 import { SharedCodexPermissions } from './permissions';
+import { CodexRetry } from './retry';
 import { SharedCodexQueue } from './queue';
 import { SharedCodexProjection, inputText, successfulMcpCall } from './projection';
 import { getCodexSystemPrompt } from '../utils/systemPrompt';
@@ -49,6 +50,7 @@ export class SharedCodexRoot {
     bridge!: HamletMcpBridge;
     threadId = '';
     private permissions!: SharedCodexPermissions;
+    private readonly retry = new CodexRetry();
     private queue!: SharedCodexQueue;
     private projection!: SharedCodexProjection;
     private readonly children = new Map<string, SharedCodexProjection>();
@@ -71,6 +73,7 @@ export class SharedCodexRoot {
     private enabledInbox = false;
     private interrupted = false;
     private yieldingTurn?: string;
+    private stoppedTurn?: string;
     private closed = false;
     private stopping = false;
     private closing?: Promise<void>;
@@ -94,7 +97,13 @@ export class SharedCodexRoot {
             }
             if (method === 'thread/settings/updated' && record(params).threadId === this.threadId) this.acceptSettings(record(record(params).threadSettings));
             if (record(params).threadId === this.threadId) {
+                if (method === 'thread/archived') this.retry.cancel();
+                if (method === 'item/started' && p.turnId === this.currentTurn && record(p.item).type === 'userMessage') {
+                    this.retry.input(record(p.item).clientId ?? record(p.item).clientUserMessageId);
+                }
                 if (method === 'turn/started') {
+                    this.stoppedTurn = undefined;
+                    this.retry.started();
                     this.turnRevision++; this.currentTurn = string(record(record(params).turn).id); this.interrupted = false;
                     this.currentInputs.clear();
                     this.rememberInputs(record(p.turn).items);
@@ -117,6 +126,16 @@ export class SharedCodexRoot {
                     }
                 }
                 if (method === 'turn/completed' && (!this.currentTurn || record(record(params).turn).id === this.currentTurn)) {
+                    if (this.currentTurn && this.currentTurn !== this.stoppedTurn && !this.stopping && !this.closed && !this.reconnecting && !this.yieldingTurn) {
+                        const turnId = this.currentTurn;
+                        this.retry.finish(record(p.turn), async (id, valid) => {
+                            await this.work;
+                            const idle = () => valid() && !this.currentTurn && this.latestTurn?.id === turnId
+                                && this.latestTurn.status === 'failed' && !this.closed && !this.stopping
+                                && !this.reconnecting && this.client.isInitialized();
+                            if (idle()) await this.queue.enqueue(id, buildUserInputFromMessage('继续'), false, idle);
+                        }, text => this.notice(text));
+                    }
                     this.turnRevision++; this.currentTurn = undefined; this.interrupted = record(record(params).turn).status === 'interrupted';
                     this.currentInputs.clear();
                     if (this.yieldingTurn && this.yieldingTurn === record(p.turn).id) {
@@ -145,6 +164,7 @@ export class SharedCodexRoot {
         });
         this.client.setTransportAbandonedHandler(() => { void this.reconnect(); });
         this.session.onUserMessage((message, localId) => {
+            this.retry.cancel();
             this.work = this.work.catch(() => {}).then(async () => {
                 await this.bound;
                 if (this.closed || this.stopping) return;
@@ -277,6 +297,7 @@ export class SharedCodexRoot {
                 await this.hamlet.ack(batch.id);
                 return;
             }
+            this.retry.cancel();
             const input = await this.hamlet.input(batch, this.session.sessionId);
             if (!this.currentTurn && !this.stopping && !this.closed) await this.queue.enqueue(batch.id, input, this.interrupted);
         } catch (error) { logger.debug('[Hamlet] Inbox delivery', error); }
@@ -412,6 +433,7 @@ export class SharedCodexRoot {
     }
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
+        this.retry.cancel();
         this.reconnecting = true; this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {
@@ -537,6 +559,8 @@ export class SharedCodexRoot {
             }
             if (!turn_id || this.currentTurn !== turn_id) return { status: 'turn_changed' };
             if (!batch) {
+                this.stoppedTurn = turn_id;
+                this.retry.cancel();
                 await this.client.request('turn/interrupt', { threadId: this.threadId, turnId: turn_id });
                 return { status: 'interrupt_requested' };
             }
@@ -563,6 +587,8 @@ export class SharedCodexRoot {
         rpc.registerHandler(RPC_METHODS.Switch, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.HandoffLocal, async () => { throw new Error('control_mode_not_applicable'); });
         rpc.registerHandler(RPC_METHODS.Abort, async () => {
+            this.retry.cancel();
+            this.stoppedTurn = this.currentTurn;
             const turnId = this.currentTurn;
             if (turnId) await this.client.request('turn/interrupt', { threadId: this.threadId, turnId });
         });
@@ -646,6 +672,7 @@ export class SharedCodexRoot {
         return slash.kind === 'replace' ? slash.text : null;
     }
     stopAccepting(): void {
+        this.retry.cancel();
         this.stopping = true; this.ready();
         this.publishSteering();
         this.publishPlan();
