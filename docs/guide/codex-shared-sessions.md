@@ -18,6 +18,27 @@ has since changed. A compatible runner is required when one is already running.
 Update CLI, Runner and Hub together: the Hub must preserve shared pending input
 on execution exit rather than applying the legacy session-end queue sweep.
 
+## HTTP 429 recovery
+
+After Codex ends a live turn with HTTP 429, HAMLET queues the exact text `继续`
+(“continue”) in the same thread. This starts a new turn with the existing
+context. A model may repeat actions, so check external side effects before
+manually retrying. Each shared session has an independent retry budget.
+
+The default delays are 30, 60, 120, 240 and 300 seconds, plus up to 20%
+random jitter. A new message, another turn, an abort or closing the session
+cancels the pending timer. Pending native input takes priority. Restarting
+the execution does not recreate timers from history.
+
+Set these variables before launching the CLI or Runner:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HAMLET_CODEX_AUTO_RETRY` | `true` | Set to `false` to disable recovery |
+| `HAMLET_CODEX_RETRY_MAX` | `5` | Maximum consecutive retries |
+| `HAMLET_CODEX_RETRY_INITIAL_SECONDS` | `30` | Initial delay |
+| `HAMLET_CODEX_RETRY_MAX_SECONDS` | `300` | Delay cap before jitter |
+
 ## Lifecycle
 
 - **Terminal-created execution**: the original terminal owns its lifetime.

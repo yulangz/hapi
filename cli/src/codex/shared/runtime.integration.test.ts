@@ -132,6 +132,8 @@ describe.skipIf(process.env.HAMLET_RUN_SHARED_CODEX_TESTS !== '1')('installed Co
     it('binds empty roots, exchanges messages, isolates /new, and archives only the selected root', async () => {
         const home = await mkdtemp('/tmp/hamlet-shared-test-'); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);
+        vi.stubEnv('HAMLET_CODEX_AUTO_RETRY', 'true');
+        vi.stubEnv('HAMLET_CODEX_RETRY_INITIAL_SECONDS', '1');
         const modelRequests: unknown[] = [];
         const http = createServer((request, response) => {
             const chunks: Buffer[] = [];
@@ -139,6 +141,11 @@ describe.skipIf(process.env.HAMLET_RUN_SHARED_CODEX_TESTS !== '1')('installed Co
             request.on('end', () => {
                 if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
                 modelRequests.push(JSON.parse(Buffer.concat(chunks).toString()));
+                if (modelRequests.length === 1) {
+                    response.writeHead(429, { 'Content-Type': 'application/json' });
+                    response.end(JSON.stringify({ error: { message: 'Too Many Requests', type: 'rate_limit_error' } }));
+                    return;
+                }
                 const id = randomUUID();
                 const events = [{ type: 'response.created', response: { id } },
                     { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: `msg_${id}`, content: [{ type: 'output_text', text: 'MOCK ANSWER' }] } },
@@ -174,6 +181,8 @@ describe.skipIf(process.env.HAMLET_RUN_SHARED_CODEX_TESTS !== '1')('installed Co
             web.user?.({ content: { text: 'HELLO FROM WEB' } }, 'web-1');
             await vi.waitFor(() => expect(web.consumed).toContain('web-1'), { timeout: 15_000 });
             await vi.waitFor(() => expect(web.messages).toContainEqual(expect.objectContaining({ type: 'message', message: 'MOCK ANSWER' })), { timeout: 15_000 });
+            expect(web.messages).toContainEqual({ user: '继续' });
+            expect(modelRequests).toHaveLength(2);
             const newResponse = record(await first.request('thread/start', { cwd }));
             const next = String(record(newResponse.thread).id); roots.push(next);
             expect(next).not.toBe(initial); expect(state.sessions.size).toBe(2);

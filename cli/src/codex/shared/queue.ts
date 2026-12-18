@@ -162,7 +162,7 @@ export class SharedCodexQueue {
         }
     }
 
-    enqueue(id: string, input: QueueInput, resumeInterrupted = false): Promise<void> {
+    enqueue(id: string, input: QueueInput, resumeInterrupted = false, guard?: () => boolean): Promise<void> {
         return this.serial(async () => {
             const existing = this.entries[id];
             if (existing && !['rejected', 'canceled', 'released'].includes(existing.state)) {
@@ -170,10 +170,15 @@ export class SharedCodexQueue {
                 else await this.reconcileNow();
                 return;
             }
+            if (guard && (!guard() || (await this.list()).length || !guard())) return;
             // Preserve native edits and non-text input when the hub redelivers.
             if (existing?.state === 'released') input = existing.input;
             const entry: Entry = { state: 'unknown', input };
             this.entries[id] = entry; await this.save();
+            // A stop or a newer turn can arrive during the durable ledger write.
+            if (guard && !guard()) {
+                entry.state = 'canceled'; await this.save(); return;
+            }
             try {
                 const response = z.object({ queuedSubmission: SubmissionSchema }).parse(await this.client.request('thread/queue/add', {
                     threadId: this.threadId, input, clientUserMessageId: id
