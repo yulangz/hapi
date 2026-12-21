@@ -1,6 +1,6 @@
 import { hubFetch } from '@/api/hubProxy'
 import { basename, join, resolve } from 'node:path'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -16,20 +16,27 @@ import {
 } from '@/modules/common/generatedImages'
 
 const file = z.union([z.object({ path: z.string().min(1) }), z.object({ attachment_id: z.string().min(1) })])
-const image = z.union([
-    z.object({ path: z.string(), caption: z.string().optional() }),
-    z.object({ attachment_id: z.string(), caption: z.string().optional() }),
+const attachment = z.union([
+    z.object({ path: z.string().min(1), caption: z.string().optional() }),
+    z.object({ attachment_id: z.string().min(1), caption: z.string().optional() }),
 ])
+
+function checkPathComponent(value: string) {
+    if (!value || value === '.' || value === '..' || /[\\/:\x00-\x1f]/.test(value)) {
+        throw new Error('Invalid attachment path component')
+    }
+}
 export const managedTools = {
     ...hamletTools,
     wait_message: z.object({}),
-    agent_steer: steerInput.extend({ images: z.array(image).default([]) }).refine(hasMessageContent, 'Provide text or images'),
+    agent_steer: steerInput.extend({ images: z.array(attachment).default([]) }).refine(hasMessageContent, 'Provide text or images'),
     message_to: z.object({
         target: z.union([z.object({ agent_id: z.string() }), z.object({ group_id: z.string() })]),
         text: z.string().optional(),
-        images: z.array(image).optional(),
+        images: z.array(attachment).optional(),
+        files: z.array(attachment).optional(),
         request_id: z.string().optional(),
-    }).refine(hasMessageContent, 'Provide text or images'),
+    }).refine(hasMessageContent, 'Provide text, images or files'),
     display_media: z.object({
         source: file,
         kind: z.enum(['auto', 'image', 'video', 'audio', 'file']).default('auto'),
@@ -113,8 +120,41 @@ export class HamletClient {
             })
         ).json()) as { attachment_id: string; name: string; mime: string }
     }
+    private async uploadRefs(items: z.infer<typeof attachment>[] | undefined, imageOnly: boolean, cwd: string) {
+        const refs = []
+        for (const item of items ?? []) {
+            const ref = 'path' in item ? await this.upload(resolve(cwd, item.path), imageOnly) : item
+            refs.push({ attachment_id: ref.attachment_id, caption: item.caption })
+        }
+        return refs
+    }
+    private async downloadFile(agent: string, id: string) {
+        checkPathComponent(agent)
+        checkPathComponent(id)
+        const response = await this.fetch('attachments/' + encodeURIComponent(id))
+        const name = decodeURIComponent(response.headers.get('x-filename') ?? '')
+        checkPathComponent(name)
+        let dir = resolve(configuration.happyHomeDir)
+        for (const component of ['hamlet-files', agent, id]) {
+            dir = join(dir, component)
+            await mkdir(dir, { recursive: true, mode: 0o700 })
+            if (!(await lstat(dir)).isDirectory()) throw new Error('Invalid attachment directory')
+        }
+        const path = join(dir, name)
+        const tmp = join(dir, '.' + randomUUID())
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (bytes.length > MAX_GENERATED_IMAGE_BYTES) throw new Error('File too large')
+        // Redeliveries of the same batch must never expose a partial file.
+        try {
+            await writeFile(tmp, bytes, { flag: 'wx', mode: 0o600 })
+            await rename(tmp, path)
+        } finally {
+            await rm(tmp, { force: true })
+        }
+        return path
+    }
     async batch() {
-        return (await (await this.fetch('inbox', { method: 'POST' })).json()) as HamletBatch | null
+        return (await (await this.fetch('inbox', { method: 'POST', headers: { 'X-Hamlet-Files': '1' } })).json()) as HamletBatch | null
     }
     async ack(id: string) {
         await this.fetch('ack/' + id, { method: 'POST' })
@@ -142,6 +182,16 @@ export class HamletClient {
                     { type: 'localImage', path },
                 )
             }
+            for (const file of e.files ?? []) {
+                const info = [file.caption && '说明：' + file.caption, 'attachment_id：' + file.attachment_id]
+                try {
+                    info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id))
+                } catch {
+                    // One missing file must not block every later inbox event.
+                    info.push('下载失败，请联系发送方重发')
+                }
+                parts.push({ type: 'text', text: '[文件 · ' + info.filter(Boolean).join(' · ') + ']' })
+            }
         }
         return parts
     }
@@ -168,12 +218,11 @@ export class HamletClient {
                         let input: unknown = raw
                         if (name === 'message_to' || name === 'agent_steer') {
                             const p = managedTools[name].parse(raw)
-                            const images = []
-                            for (const i of p.images ?? []) {
-                                const ref = 'path' in i ? await this.upload(resolve(cwd, i.path), true) : i
-                                images.push({ attachment_id: ref.attachment_id, caption: i.caption })
-                            }
-                            input = { ...p, images }
+                            const images = await this.uploadRefs(p.images, true, cwd)
+                            const files = 'files' in p && p.files?.length
+                                ? await this.uploadRefs(p.files, false, cwd)
+                                : undefined
+                            input = { ...p, images, files }
                         }
                         if (name === 'display_media') {
                             const p = managedTools.display_media.parse(raw)

@@ -3,7 +3,7 @@ import { handoffFile } from './handoff'
 import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentConfig, mainAgentDreamPrompt, mainAgentDreamSchedule, mainAgentPrompt } from '@hamlet/protocol/hamlet'
+import { AgentConfig, hamletTools, mainAgentDreamPrompt, mainAgentDreamSchedule, mainAgentPrompt } from '@hamlet/protocol/hamlet'
 import { Store } from '../store'
 import { HamletService } from './service'
 import type { SyncEngine } from '../sync/syncEngine'
@@ -400,4 +400,34 @@ test('a new queued user request during preparation keeps the current assistant i
     expect(hub.hamlet.ack(main.id, request.id)).toBeNull()
     expect(hub.hamlet.handoff('default', main.id)?.incomplete).toBe(1)
     expect(hub.hamlet.authenticate(main.token)).toEqual(main)
+})
+
+test('file-only messages survive restart, grant only actual recipients and can be forwarded', () => {
+    const sender = child(main, 'sender')
+    const remote = child(main, 'receiver', 'remote')
+    const other = child(main, 'other')
+    const outside = child(main, 'outside')
+    for (const agent of [sender, remote, other, outside]) ready(agent)
+    const group = hub.hamlet.createGroup(main, 'data', [sender.id, remote.id, other.id], false)
+    const files = [{ attachment_id: 'csv', caption: '结果' }]
+    hub.hamlet.addAttachment('csv', sender.id, '数据.csv', 'application/octet-stream', 7)
+    const msg = hamletTools.message_to.parse({ target: { group_id: group.id }, files, request_id: 'once' })
+    expect(() => hub.hamlet.send(other, msg)).toThrow('File unavailable')
+    expect(hub.hamlet.claim(remote.id)).toBeNull()
+    hub.hamlet.send(sender, msg)
+    expect(hub.hamlet.send(sender, msg)).toEqual({ duplicate: true })
+    hub.close()
+    hub = new Store(join(dir, 'test.db'))
+    for (const recipient of [other, remote]) {
+        expect(hub.hamlet.attachment('csv', recipient.id)?.name).toBe('数据.csv')
+        expect(hub.hamlet.claim(recipient.id)?.events).toMatchObject([{ text: '', files, images: [] }])
+    }
+    expect(hub.hamlet.attachment('csv', outside.id)).toBeNull()
+    expect(hub.hamlet.attachment('csv', main.id)).toBeNull()
+    hub.hamlet.send(remote, { target: { agent_id: main.id }, text: 'forward', images: [], files })
+    hub.sessions.getOrCreateSession('main', {}, null, 'default', undefined, undefined, undefined, main.id)
+    const batch = hub.hamlet.claim(main.id)!
+    expect(hub.hamlet.recordInputs(main.id, batch.events)[0].content).toMatchObject({
+        meta: { hamlet: { files: [{ id: 'csv', name: '数据.csv', caption: '结果' }] } }
+    })
 })

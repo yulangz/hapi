@@ -1,7 +1,7 @@
 import { handoffInstructions, handoffReady, hasQueuedInput, transferMain, type Handoff } from './handoff'
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import type { AgentConfig, HamletBatch, ImageRef, OutgoingMessage } from '@hamlet/protocol/hamlet'
+import type { AgentConfig, HamletBatch, AttachmentRef, OutgoingMessage } from '@hamlet/protocol/hamlet'
 import type { z } from 'zod'
 import { addImportedMessage } from '../store/messages'
 import type { StoredMessage } from '../store/types'
@@ -24,7 +24,7 @@ export type NotificationDelivery = {
     agent: string; namespace: string; created_at: number
 }
 type Timer = { id: string; owner: string; due: number; period: number | null; text: string }
-type Image = z.output<typeof ImageRef>
+type Attachment = z.output<typeof AttachmentRef>
 export type AgentCard = { agent_id: string; name: string; description: string; title: string | null }
 const card = `a.id AS agent_id, a.name, a.description, COALESCE(json_extract(s.metadata,'$.summary.text'), json_extract(s.metadata,'$.name')) AS title`
 const cards = 'hamlet_agents a LEFT JOIN sessions s ON s.id=a.id'
@@ -174,20 +174,21 @@ export class HamletStore {
         kind: string,
         key: string,
         text: string,
-        images: Image[],
+        images: Attachment[],
         targets: string[],
         group: string | null = null,
+        files: Attachment[] = [],
     ) {
         const inserted = this.db
-            .query<{ seq: number }, [string, string, string, string, string, string | null]>(
-                `INSERT INTO hamlet_events(source,event_key,kind,text,images,group_id)
-            VALUES(?,?,?,?,?,?) ON CONFLICT(source,event_key) DO NOTHING RETURNING seq`,
+            .query<{ seq: number }, [string, string, string, string, string, string, string | null]>(
+                `INSERT INTO hamlet_events(source,event_key,kind,text,images,files,group_id)
+            VALUES(?,?,?,?,?,?,?) ON CONFLICT(source,event_key) DO NOTHING RETURNING seq`,
             )
-            .get(source, key, kind, text, JSON.stringify(images), group)
+            .get(source, key, kind, text, JSON.stringify(images), JSON.stringify(files), group)
         if (!inserted) return { duplicate: true }
         for (const target of targets) {
             this.db.run('INSERT INTO hamlet_inbox(agent,event) VALUES(?,?)', [target, inserted.seq])
-            for (const image of images) this.grant(image.attachment_id, target)
+            for (const ref of [...images, ...files]) this.grant(ref.attachment_id, target)
         }
         return { event_id: inserted.seq }
     }
@@ -271,6 +272,9 @@ export class HamletStore {
                     if (!this.attachment(image.attachment_id, actor.id)?.mime.startsWith('image/'))
                         throw new Error('Image unavailable')
                 }
+                for (const file of message.files ?? []) {
+                    if (!this.attachment(file.attachment_id, actor.id)) throw new Error('File unavailable')
+                }
                 return this.enqueue(
                     actor.id,
                     'message',
@@ -279,11 +283,12 @@ export class HamletStore {
                     message.images,
                     targets,
                     'group_id' in message.target ? message.target.group_id : null,
+                    message.files,
                 )
             })
             .immediate()
     }
-    prepareSteer(sender: Agent, agent: string, turn: string, key: string, text: string, images: Image[]): HamletBatch {
+    prepareSteer(sender: Agent, agent: string, turn: string, key: string, text: string, images: Attachment[]): HamletBatch {
         if (!text.trim() && !images.length) throw new Error('Provide text or images')
         return this.db.transaction(() => {
             const existing = this.db.query<{ event: number }, [string, string, string]>(
@@ -345,7 +350,7 @@ export class HamletStore {
         const steer = id.startsWith('hamlet:steer:')
         const delivery = steer ? 'hamlet_steers' : 'hamlet_inbox'
         type Event = HamletBatch['events'][number]
-        const rows = this.db.query<Omit<Event, 'images'> & { images: string }, [string, string]>(`
+        const rows = this.db.query<Omit<Event, 'images' | 'files'> & { images: string; files: string }, [string, string]>(`
             WITH delivered AS (
                 SELECT e.*, recipient.parent_id,
                     CASE WHEN e.kind='handoff' THEN 'system' WHEN e.kind='initial' THEN COALESCE(recipient.parent_id, 'system') ELSE e.source END AS sender
@@ -353,7 +358,7 @@ export class HamletStore {
                 JOIN hamlet_agents recipient ON recipient.id=d.agent
                 WHERE d.agent=?1 AND ${steer ? 'd.event' : 'd.batch'}=?2
             )
-            SELECT e.seq, e.kind, e.sender, e.text, e.images, e.created_at, e.group_id, g.name AS group_name,
+            SELECT e.seq, e.kind, e.sender, e.text, e.images, e.files, e.created_at, e.group_id, g.name AS group_name,
                 COALESCE(a.name, b.name) AS sender_name,
                 CASE
                     WHEN e.kind IN ('initial','handoff') AND e.parent_id IS NULL THEN '系统'
@@ -368,7 +373,7 @@ export class HamletStore {
             LEFT JOIN hamlet_groups g ON g.id=e.group_id
             ORDER BY e.seq
         `).all(agent, steer ? id.slice('hamlet:steer:'.length) : id)
-        return rows.map(row => ({ ...row, images: JSON.parse(row.images) as Image[] }))
+        return rows.map(row => ({ ...row, images: JSON.parse(row.images) as Attachment[], files: JSON.parse(row.files) as Attachment[] }))
     }
     received(agent: string, seq: number) {
         return !!this.db.query(`SELECT 1 FROM hamlet_inbox WHERE agent=?1 AND event=?2
@@ -382,14 +387,16 @@ export class HamletStore {
                 const localId = 'hamlet-event:' + event.seq
                 if (this.db.query('SELECT 1 FROM messages WHERE session_id=? AND local_id=?').get(agent, localId)) continue
                 const { kind } = event
+                const describe = ({ attachment_id, caption }: Attachment) => {
+                    const file = this.attachment(attachment_id, agent)!
+                    return { id: file.id, name: file.name, mime: file.mime, caption }
+                }
                 const source: HamletChatSource = {
                     kind,
                     sender: event.sender_name ?? (kind === 'message' || kind === 'doorbell' ? event.sender : null),
                     group: event.group_name ?? event.group_id,
-                    images: event.images.map(({ attachment_id, caption }) => {
-                        const file = this.attachment(attachment_id, agent)!
-                        return { id: file.id, name: file.name, mime: file.mime, caption }
-                    }),
+                    images: event.images.map(describe),
+                    ...(event.files?.length ? { files: event.files.map(describe) } : {}),
                 }
                 // HAMLET's CLI recognizes this as transcript history during reconnect, never as another prompt.
                 const content = { role: 'user', content: { type: 'text', text: event.text }, meta: { sentFrom: 'cli', hamlet: source } }

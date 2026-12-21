@@ -55,7 +55,7 @@ it('upgrades published v30 receipts to v31 without recreating deliveries or chan
         expect(store.messages.getMessages(session.id)).toEqual([message])
         const migrated = new Database(path, { readonly: true })
         try {
-            expect(migrated.query('PRAGMA user_version').get()).toEqual({ user_version: 31 })
+            expect(migrated.query('PRAGMA user_version').get()).toEqual({ user_version: 32 })
             expect(migrated.query('SELECT count(*) AS count FROM hamlet_notification_requests').get()).toEqual({ count: 3 })
         } finally {
             migrated.close()

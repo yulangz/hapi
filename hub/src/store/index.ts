@@ -45,7 +45,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 31
+const SCHEMA_VERSION: number = 32
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -368,6 +368,7 @@ export class Store {
             28: () => this.migrateHamletColumns(),
             29: () => this.db.exec(hamletSchema),
             30: () => this.migrateHamletNotificationReceipts(),
+            31: () => this.migrateHamletColumns(),
         })
 
         if (currentVersion === 0) {
@@ -413,7 +414,7 @@ export class Store {
         this.assertRequiredTablesPresent()
     }
 
-    /** v28 -> v29: doorbell ring limits. Idempotent, since v26/v27 may already have created the newer table shape. */
+    /** v28 -> v29 doorbell ring limits and v31 -> v32 message files. Idempotent, since v26/v27 may already have created the newer table shape. */
     private migrateHamletColumns(): void {
         for (const { table, column, ddl } of hamletColumnMigrations) {
             const columns = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>

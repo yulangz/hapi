@@ -18,7 +18,8 @@ vi.mock('@assistant-ui/react', () => ({
 vi.mock('@/components/AssistantChat/context', () => ({ useHappyChatContext: () => context }))
 vi.mock('@/lib/use-translation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('@/components/LazyRainbowText', () => ({ LazyRainbowText: ({ text }: { text: string }) => <span>{text}</span> }))
-vi.mock('./ToolMessage', () => ({ GeneratedImageCard: () => <span>image</span> }))
+vi.mock('./ToolMessage', () => ({ GeneratedImageCard: ({ block }: { block: { imageId: string; fileName: string; mimeType: string } }) =>
+    <span data-testid={block.imageId}>{block.mimeType === 'application/octet-stream' ? block.fileName : 'image'}</span> }))
 vi.mock('./MessageActions', () => ({ MessageActions: () => <span>actions</span> }))
 
 beforeEach(() => {
@@ -62,4 +63,14 @@ it('keeps ordinary user messages visible in the main session', () => {
     message.metadata.custom.hamlet = undefined
     render(<HappyUserMessage />)
     expect(screen.getByText('event body')).toBeTruthy()
+})
+
+it('renders received file cards and captions when a main inbox message is expanded', () => {
+    message.metadata.custom.hamlet!.images = []
+    message.metadata.custom.hamlet!.files = [{ id: 'csv', name: '数据.csv', mime: 'application/octet-stream', caption: '结果' }]
+    render(<HappyUserMessage />)
+    expect(screen.queryByText('结果')).toBeNull()
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getByText('结果')).toBeTruthy()
+    expect(screen.getByTestId('hamlet:csv')).toHaveTextContent('数据.csv')
 })
