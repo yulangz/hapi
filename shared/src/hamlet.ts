@@ -18,18 +18,20 @@ export const AgentConfig = z.object({
 })
 export type AgentConfig = z.output<typeof AgentConfig>
 
-export const ImageRef = z.object({ attachment_id: id, caption: z.string().optional() })
+export const AttachmentRef = z.object({ attachment_id: id, caption: z.string().optional() })
+export const ImageRef = AttachmentRef
 export const OutgoingMessage = z
     .object({
         target: z.union([z.object({ agent_id: id }), z.object({ group_id: id })]),
         text: z.string().default(''),
         images: z.array(ImageRef).default([]),
+        files: z.array(AttachmentRef).optional(),
         request_id: id.optional(),
     })
-    .refine(hasMessageContent, 'Provide text or images')
+    .refine(hasMessageContent, 'Provide text, images or files')
 
-export function hasMessageContent(input: { text?: string; images?: unknown[] }) {
-    return Boolean(input.text?.trim() || input.images?.length)
+export function hasMessageContent(input: { text?: string; images?: unknown[]; files?: unknown[] }) {
+    return Boolean(input.text?.trim() || input.images?.length || input.files?.length)
 }
 
 export const steerInput = z.object({
@@ -85,11 +87,13 @@ export const hamletTools = {
     machine_exec: z.object({ machine_id: id, command: nonEmpty, cwd: id.optional() }),
 }
 export type HamletTool = keyof typeof hamletTools
+const ChatAttachment = z.object({ id, name: z.string(), mime: z.string(), caption: z.string().optional() })
 export const HamletChatSource = z.object({
     kind: z.enum(['initial', 'message', 'doorbell', 'timer', 'dream', 'handoff']),
     sender: z.string().nullable(),
     group: z.string().nullable(),
-    images: z.array(z.object({ id: id, name: z.string(), mime: z.string(), caption: z.string().optional() })),
+    images: z.array(ChatAttachment),
+    files: z.array(ChatAttachment).optional(),
 })
 export type HamletChatSource = z.infer<typeof HamletChatSource>
 
@@ -116,6 +120,7 @@ export type HamletBatch = {
         due_at: number | null
         text: string
         images: z.output<typeof ImageRef>[]
+        files?: z.output<typeof AttachmentRef>[]
     }[]
 }
 
@@ -153,7 +158,7 @@ export const hamletToolDescriptions: Record<HamletTool | 'wait_message' | 'displ
         'Send a message to one agent (target.agent_id: your parent, a direct child, or a member of a group you are in), or to every other member of a group you belong to (target.group_id). ' +
         'Your ordinary replies are only visible in your own session: your parent and other agents see nothing unless you message them, so report results, blockers and questions here. ' +
         'If the recipient is busy the message waits and arrives with any others as one input at its next turn. ' +
-        'Attach images by local path or by an attachment_id you received, each with an optional caption. Reuse request_id when retrying so the message is not sent twice.',
+        'Use images for inline pictures or files for downloadable files (up to 25 MiB each). Each item takes a local path or a received attachment_id and an optional caption. The receiving Runner saves files and supplies their absolute paths, even across machines. Reuse request_id when retrying so the message is not sent twice.',
     notify_user:
         'When you reach a clear conclusion, call this tool first to bring the user back, then answer in the conversation. ' +
         'Also notify when the user needs to act or decide, an important change affects the outcome, or a requested reminder is due. ' +
@@ -184,7 +189,7 @@ export const hamletToolDescriptions: Record<HamletTool | 'wait_message' | 'displ
         'Call it alone, as the last action of the turn. Inputs that queued up in the meantime arrive together at the next turn.',
     display_media:
         'Show a file (image, video, audio or other) to the user in your own session. `source` is a local path or an attachment_id you received. ' +
-        'To hand a file to another agent, attach it with message_to instead.',
+        'To hand a file to another agent, use message_to with files instead.',
 }
 
 /** First input of the main agent, written in the user's own voice. */

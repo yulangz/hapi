@@ -1,6 +1,8 @@
+import { logger } from '@/ui/logger'
+import { fitFilenameToBytes } from '@/modules/common/filename'
 import { hubFetch } from '@/api/hubProxy'
 import { basename, join, resolve } from 'node:path'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -16,20 +18,88 @@ import {
 } from '@/modules/common/generatedImages'
 
 const file = z.union([z.object({ path: z.string().min(1) }), z.object({ attachment_id: z.string().min(1) })])
-const image = z.union([
-    z.object({ path: z.string(), caption: z.string().optional() }),
-    z.object({ attachment_id: z.string(), caption: z.string().optional() }),
+const attachment = z.union([
+    z.object({ path: z.string().min(1), caption: z.string().optional() }),
+    z.object({ attachment_id: z.string().min(1), caption: z.string().optional() }),
 ])
+
+class HubRequestError extends Error {
+    constructor(readonly status: number, message: string, readonly retryAfter: string | null) {
+        super(message)
+    }
+}
+
+class InvalidAttachment extends Error {}
+
+const FILE_RETRY_BUDGET_MS = 5 * 60_000
+const FILE_IDLE_MS = 30_000
+
+function retryDelay(error: unknown, retries: number, now: number): number {
+    const value = error instanceof HubRequestError ? error.retryAfter?.trim() : null
+    if (value) {
+        if (/^\d+$/.test(value)) return Number(value) * 1000
+        const date = Date.parse(value)
+        if (date > now) return date - now
+    }
+    return Math.min(2_000 * 2 ** retries, 60_000)
+}
+
+const permanentFileErrors = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG', 'EINVAL', 'ENOTDIR', 'EISDIR', 'EROFS', 'ELOOP'])
+type SavedFile = { path: string; size: number }
+type FileRetry = {
+    batchId: string
+    agent: string
+    deadline?: number
+    nextRetryAt: number
+    failed?: { id: string; reason: string }
+    retries: number
+    saved: Map<string, SavedFile>
+}
+
+function fileFailure(error: unknown): { retry: boolean; reason: string } {
+    if (error instanceof InvalidAttachment) return { retry: false, reason: error.message }
+    if (error instanceof HubRequestError) {
+        const status = error.status
+        return {
+            retry: status === 408 || status === 429 || (status >= 500 && status < 600),
+            reason: 'HTTP ' + status,
+        }
+    }
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) {
+        return { retry: !permanentFileErrors.has(code), reason: code }
+    }
+    return { retry: true, reason: error instanceof Error ? error.name : '未知错误' }
+}
+
+export function attachmentFilename(name: string, windows = process.platform === 'win32'): string {
+    // Keep the sender's filename where possible. Directory components are
+    // checked separately and never derived from this display name.
+    let safe = name.replace(/[\\/\x00-\x1f]/g, '_')
+    if (windows) {
+        safe = safe.replace(/[:*?"<>|]/g, '_').replace(/[. ]+$/, '')
+        if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(safe)) safe = '_' + safe
+    }
+    if (!safe || safe === '.' || safe === '..') return 'attachment'
+    return fitFilenameToBytes(safe, 255)
+}
+
+function checkPathComponent(value: string) {
+    if (!value || value === '.' || value === '..' || /[\\/:\x00-\x1f]/.test(value)) {
+        throw new InvalidAttachment('附件或接收方 ID 不合法')
+    }
+}
 export const managedTools = {
     ...hamletTools,
     wait_message: z.object({}),
-    agent_steer: steerInput.extend({ images: z.array(image).default([]) }).refine(hasMessageContent, 'Provide text or images'),
+    agent_steer: steerInput.extend({ images: z.array(attachment).default([]) }).refine(hasMessageContent, 'Provide text or images'),
     message_to: z.object({
         target: z.union([z.object({ agent_id: z.string() }), z.object({ group_id: z.string() })]),
         text: z.string().optional(),
-        images: z.array(image).optional(),
+        images: z.array(attachment).optional(),
+        files: z.array(attachment).optional(),
         request_id: z.string().optional(),
-    }).refine(hasMessageContent, 'Provide text or images'),
+    }).refine(hasMessageContent, 'Provide text, images or files'),
     display_media: z.object({
         source: file,
         kind: z.enum(['auto', 'image', 'video', 'audio', 'file']).default('auto'),
@@ -90,12 +160,15 @@ export function forSession(id: string) {
         : undefined
 }
 export class HamletClient {
+    // Inbox polls are serial. Keep only the interrupted batch, never file contents.
+    private fileRetry?: FileRetry
+
     constructor(private token: string) {}
     async fetch(path: string, init: RequestInit = {}) {
         const headers = new Headers(init.headers)
         headers.set('Authorization', 'Bearer ' + this.token)
         const res = await hubFetch(configuration.apiUrl + '/hamlet/' + path, { ...init, headers })
-        if (!res.ok) throw new Error((await res.text()).slice(0, 1000))
+        if (!res.ok) throw new HubRequestError(res.status, (await res.text()).slice(0, 1000), res.headers.get('retry-after'))
         return res
     }
     private async upload(path: string, imageOnly: boolean) {
@@ -113,14 +186,89 @@ export class HamletClient {
             })
         ).json()) as { attachment_id: string; name: string; mime: string }
     }
+    private async uploadRefs(items: z.infer<typeof attachment>[] | undefined, imageOnly: boolean, cwd: string) {
+        const refs = []
+        for (const item of items ?? []) {
+            const ref = 'path' in item ? await this.upload(resolve(cwd, item.path), imageOnly) : item
+            refs.push({ attachment_id: ref.attachment_id, caption: item.caption })
+        }
+        return refs
+    }
+    private async downloadFile(agent: string, id: string, saved: Map<string, SavedFile>) {
+        checkPathComponent(agent)
+        checkPathComponent(id)
+        let dir = resolve(configuration.happyHomeDir)
+        for (const component of ['hamlet-files', agent, id]) {
+            dir = join(dir, component)
+            await mkdir(dir, { recursive: true, mode: 0o700 })
+            if (!(await lstat(dir)).isDirectory()) throw new InvalidAttachment('附件目录无效')
+        }
+        const cached = saved.get(id)
+        if (cached) {
+            const stat = await lstat(cached.path).catch(() => null)
+            if (stat?.isFile() && stat.size === cached.size) return cached.path
+            saved.delete(id)
+        }
+        // Bound inactivity, not total transfer time. Slow downloads may
+        // legitimately run for minutes while continuing to make progress.
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), FILE_IDLE_MS)
+        const tmp = join(dir, '.' + randomUUID())
+        try {
+            const response = await this.fetch('attachments/' + encodeURIComponent(id), { signal: controller.signal })
+            timer.refresh()
+            let name: string
+            try {
+                name = attachmentFilename(decodeURIComponent(response.headers.get('x-filename') ?? ''))
+            } catch (error) {
+                if (!(error instanceof URIError)) throw error
+                name = 'attachment'
+            }
+            const path = join(dir, name)
+            const output = await open(tmp, 'wx', 0o600)
+            let size = 0
+            try {
+                const reader = response.body?.getReader()
+                while (reader) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    if (!value.byteLength) continue
+                    timer.refresh()
+                    size += value.byteLength
+                    if (size > MAX_GENERATED_IMAGE_BYTES) throw new InvalidAttachment('文件超过 25 MiB')
+                    await output.writeFile(value)
+                }
+                controller.signal.throwIfAborted()
+            } finally {
+                clearTimeout(timer)
+                await output.close()
+            }
+            await rename(tmp, path)
+            saved.set(id, { path, size })
+            return path
+        } catch (error) {
+            controller.abort()
+            await rm(tmp, { force: true })
+            throw error
+        } finally {
+            clearTimeout(timer)
+        }
+    }
     async batch() {
-        return (await (await this.fetch('inbox', { method: 'POST' })).json()) as HamletBatch | null
+        // The Hub holds the unacknowledged batch. Skip heartbeat polls during
+        // backoff without sleeping inside the Runner's heartbeat.
+        if (this.fileRetry && Date.now() < this.fileRetry.nextRetryAt) return null
+        return (await (await this.fetch('inbox', { method: 'POST', headers: { 'X-Hamlet-Files': '1' } })).json()) as HamletBatch | null
     }
     async ack(id: string) {
         await this.fetch('ack/' + id, { method: 'POST' })
     }
     async input(batch: HamletBatch, agent: string) {
         const parts: { type: string; text?: string; path?: string }[] = []
+        const previous = this.fileRetry
+        const retry: FileRetry = previous?.batchId === batch.id && previous.agent === agent
+            ? previous
+            : { batchId: batch.id, agent, retries: 0, nextRetryAt: 0, saved: new Map() }
         for (const e of batch.events) {
             parts.push({
                 type: 'text',
@@ -142,7 +290,33 @@ export class HamletClient {
                     { type: 'localImage', path },
                 )
             }
+            for (const file of e.files ?? []) {
+                const info = [file.caption && '说明：' + file.caption, 'attachment_id：' + file.attachment_id]
+                try {
+                    if (retry.failed?.id === file.attachment_id && retry.deadline !== undefined && Date.now() >= retry.deadline) {
+                        info.push('下载失败（' + retry.failed.reason + '），已达批次重试上限')
+                    } else {
+                        info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id, retry.saved))
+                    }
+                } catch (error) {
+                    const failure = fileFailure(error)
+                    logger.debug('[Hamlet] File download', file.attachment_id, failure.reason)
+                    // Bound retries across the whole batch. A broken attachment
+                    // must not keep this or subsequent inbox messages queued forever.
+                    const now = Date.now()
+                    if (failure.retry && now < (retry.deadline ?? Infinity)) {
+                        retry.deadline ??= now + FILE_RETRY_BUDGET_MS
+                        retry.nextRetryAt = Math.min(retry.deadline, now + retryDelay(error, retry.retries++, now))
+                        retry.failed = { id: file.attachment_id, reason: failure.reason }
+                        this.fileRetry = retry
+                        throw error
+                    }
+                    info.push('下载失败（' + failure.reason + '）' + (failure.retry ? '，已达批次重试上限' : ''))
+                }
+                parts.push({ type: 'text', text: '[文件 · ' + info.filter(Boolean).join(' · ') + ']' })
+            }
         }
+        if (this.fileRetry === retry) this.fileRetry = undefined
         return parts
     }
     register(server: McpServer, session: ApiSessionClient, cwd: string) {
@@ -168,12 +342,11 @@ export class HamletClient {
                         let input: unknown = raw
                         if (name === 'message_to' || name === 'agent_steer') {
                             const p = managedTools[name].parse(raw)
-                            const images = []
-                            for (const i of p.images ?? []) {
-                                const ref = 'path' in i ? await this.upload(resolve(cwd, i.path), true) : i
-                                images.push({ attachment_id: ref.attachment_id, caption: i.caption })
-                            }
-                            input = { ...p, images }
+                            const images = await this.uploadRefs(p.images, true, cwd)
+                            const files = 'files' in p && p.files?.length
+                                ? await this.uploadRefs(p.files, false, cwd)
+                                : undefined
+                            input = { ...p, images, files }
                         }
                         if (name === 'display_media') {
                             const p = managedTools.display_media.parse(raw)

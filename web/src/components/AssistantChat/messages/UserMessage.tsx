@@ -30,6 +30,7 @@ function HamletInput({ source, text, elementId, collapsible }: {
     const { t } = useTranslation()
     const [expanded, setExpanded] = useState(false)
     const visible = !collapsible || expanded
+    const attachments = [...source.images, ...(source.files ?? [])]
     const label = [t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')
 
     return (
@@ -44,11 +45,12 @@ function HamletInput({ source, text, elementId, collapsible }: {
                     <div className="break-words text-xs font-semibold">{label}</div>
                 )}
                 {visible && text && <div className="happy-chat-text mt-1 whitespace-pre-wrap break-words">{text}</div>}
-                {visible && source.images.map((image, index) => (
+                {visible && attachments.map((attachment, index) => (
                     <figure key={index} className="mt-2">
-                        <GeneratedImageCard block={{ kind: 'generated-image', id: image.id, localId: null,
-                            imageId: 'hamlet:' + image.id, createdAt: 0, fileName: image.name, mimeType: image.mime }} />
-                        {image.caption && <figcaption className="text-sm">{image.caption}</figcaption>}
+                        <GeneratedImageCard block={{ kind: 'generated-image', id: attachment.id, localId: null,
+                            imageId: 'hamlet:' + attachment.id, createdAt: 0, fileName: attachment.name,
+                            mimeType: index < source.images.length ? attachment.mime : 'application/octet-stream' }} />
+                        {attachment.caption && <figcaption className="text-sm">{attachment.caption}</figcaption>}
                     </figure>
                 ))}
             </div>

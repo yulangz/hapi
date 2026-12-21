@@ -118,7 +118,20 @@ export function hamletRoutes(get: () => SyncEngine | null) {
         if (name === 'notify_user' && actor.parent_id !== null) return c.json({ error: 'Main agent required' }, 403)
         return c.json(await get()!.hamlet.tool(actor, name as HamletTool, await c.req.json()))
     })
-    app.post('/inbox', (c) => c.json(get()!.hamlet.claimInbox(c.get('actor').id)))
+    app.post('/inbox', (c) => {
+        const batch = get()!.hamlet.claimInbox(c.get('actor').id)
+        // Older Runners only consume text and images. Avoid a silent empty
+        // input during rolling upgrades and preserve the IDs for forwarding.
+        if (batch && c.req.header('X-Hamlet-Files') !== '1') {
+            for (const event of batch.events) {
+                if (!event.files?.length) continue
+                event.text = [event.text, ...event.files.map(file =>
+                    '[文件 · attachment_id：' + file.attachment_id + ' · 请更新 Runner 后重新发送以自动下载]'
+                )].filter(Boolean).join('\n')
+            }
+        }
+        return c.json(batch)
+    })
     app.post('/ack/:batch', (c) => {
         const service = get()!.hamlet
         const agent = c.get('actor').id

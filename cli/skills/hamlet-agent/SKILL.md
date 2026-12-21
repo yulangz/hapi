@@ -12,7 +12,7 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 在普通 Codex 会话之上，Hamlet 提供这些能力：
 
 - **子 Agent**：在任意在线机器上创建子 Agent，查看它们的状态，紧急时纠正，用完删除。
-- **消息**：父子之间、同群成员之间可以收发文字和图片。对方忙时消息会排队，等它下一轮开始时和其他积压消息一起送达。
+- **消息**：父子之间、同群成员之间可以收发文字、图片和文件。对方忙时消息会排队，等它下一轮开始时和其他积压消息一起送达。
 - **群**：父 Agent 可以把自己的子 Agent（不论在哪台机器）拉进一个群，让它们直接协作。
 - **Timer**：定时唤醒自己，可以一次性，也可以周期重复。
 - **用户通知**：主 Agent 可以提醒用户回到会话查看消息。
@@ -25,6 +25,8 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
   `[Hamlet · 类型：消息 · 发送者：研究员A · 关系：你的直属子节点 · 发送者 agent_id：… · 时间：2026-11-25 09:00:00（America/Phoenix，UTC-07:00）]`
   - 类型有：首轮任务（创建你时父节点交给你的任务）、消息、紧急纠正（父节点追加到你当前回合的内容）、提醒（你自己设的 timer）、doorbell 事件，以及只有主 Agent 会收到的整理笔记提醒。
   - 群消息还会带"群"字段；提醒带 timer_id 和计划时间；doorbell 事件带 doorbell 名字和 doorbell_id。
+  - 普通文件用 `message_to` 的 `files` 数组发送，例如 `[{"path":"output/report.csv","caption":"实验结果"}]`。相对路径基于发送方工作目录，单文件最多 25 MiB。可只发文件，也可同时发文字和图片。
+  - 接收端自动下载到 `$HAMLET_HOME/hamlet-files/<agent_id>/<attachment_id>/<原始文件名>`。消息中会给出本机绝对路径，转发可用 `files: [{"attachment_id":"收到的 ID"}]`。下载失败时先核实，勿假定文件已到达。
   - 图片单独一行，带说明和 attachment_id，转发或展示时用这个 ID 引用。
   - 没有来源头的输入，是用户在你的会话里直接输入的。
 - 你的回复只出现在你自己的会话里。有父节点时，完成、受阻或需要决定，都要用 `message_to` 向它回报：结果是什么、交付物在哪、还有什么没解决。只说"收到""正在处理"的消息不用发。
@@ -157,7 +159,7 @@ def check():
 | | `agent_list` | 子 Agent 的职责、标题、状态和当前回合 |
 | | `agent_steer` | 紧急纠正子 Agent 正在进行的回合 |
 | | `agent_delete`、`agent_delete_status` | 删除子 Agent（子树先预览）并查看清理进度 |
-| 消息 | `message_to` | 给某个 Agent 或某个群发消息，可附图片 |
+| 消息 | `message_to` | 给某个 Agent 或某个群发消息，可附图片和文件 |
 | | `wait_message` | 结束本轮，等待下一条输入 |
 | | `display_media` | 在自己的会话里向用户展示文件 |
 | 群 | `group_create`、`group_update`、`group_delete` | 管理由你的子 Agent 组成的群 |

@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS hamlet_members (
 CREATE INDEX IF NOT EXISTS hamlet_members_by_agent ON hamlet_members(agent);
 CREATE TABLE IF NOT EXISTS hamlet_events (
     seq INTEGER PRIMARY KEY, source TEXT NOT NULL, event_key TEXT NOT NULL, kind TEXT NOT NULL,
-    text TEXT NOT NULL, images TEXT NOT NULL, group_id TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch('subsec')*1000),
+    text TEXT NOT NULL, images TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]', group_id TEXT, created_at INTEGER NOT NULL DEFAULT (unixepoch('subsec')*1000),
     UNIQUE(source,event_key)
 );
 CREATE TABLE IF NOT EXISTS hamlet_inbox (
@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS hamlet_cleanup (
 
 /** Columns added after v27 shipped to testers; CREATE TABLE IF NOT EXISTS cannot add them. */
 export const hamletColumnMigrations: { table: string; column: string; ddl: string }[] = [
+    { table: 'hamlet_events', column: 'files', ddl: "ALTER TABLE hamlet_events ADD COLUMN files TEXT NOT NULL DEFAULT '[]'" },
     { table: 'hamlet_doorbells', column: 'max_rings', ddl: 'ALTER TABLE hamlet_doorbells ADD COLUMN max_rings INTEGER' },
     { table: 'hamlet_doorbells', column: 'rings', ddl: 'ALTER TABLE hamlet_doorbells ADD COLUMN rings INTEGER NOT NULL DEFAULT 0' },
 ]
