@@ -22,6 +22,7 @@ beforeEach(async () => {
     Object.assign(configuration, { happyHomeDir: join(dir, 'receiver') })
 })
 afterEach(async () => {
+    vi.useRealTimers()
     await rm(dir, { recursive: true, force: true })
 })
 
@@ -149,6 +150,7 @@ it('reports rename EPERM without blocking the next attachment or leaving a parti
 })
 
 it.each(['network', '503'])('bounds repeated %s failures across the batch and resets for a new batch', async failure => {
+    vi.useFakeTimers()
     const client = new HamletClient('test')
     const pending = batch([{ attachment_id: 'broken' }, { attachment_id: 'also-broken' }])
     pending.events.push({ ...pending.events[0], seq: 2, text: 'next message', files: [] })
@@ -156,8 +158,16 @@ it.each(['network', '503'])('bounds repeated %s failures across the batch and re
         if (failure === '503') return new Response('busy', { status: 503 })
         throw Object.assign(new Error('offline'), { code: 'ECONNRESET' })
     })
-    await expect(client.input(pending, 'child')).rejects.toThrow()
-    await expect(client.input(pending, 'child')).rejects.toThrow()
+    for (const delay of [2, 4, 8, 16, 32, 60, 60, 60, 58]) {
+        await expect(client.input(pending, 'child')).rejects.toThrow()
+        const calls = request.mock.calls.length
+        vi.advanceTimersByTime(delay * 1000 - 1)
+        expect(await client.batch()).toBeNull()
+        expect(request).toHaveBeenCalledTimes(calls)
+        vi.advanceTimersByTime(1)
+        request.mockResolvedValueOnce(Response.json(pending))
+        expect(await client.batch()).toEqual(pending)
+    }
     const input = await client.input(pending, 'child')
     for (const part of input.slice(1, 3)) {
         expect(part.text).toContain('重试上限')
@@ -177,4 +187,66 @@ it('downloads an earlier file again if it was removed before the retry', async (
     request.mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(new Response('second'))
     await client.input(pending, 'child')
     expect(await readFile(path, 'utf8')).toBe('first')
+})
+
+it.each(['90', 'Wed, 21 Oct 2015 07:29:30 GMT'])('honors Retry-After %s across heartbeat polls', async header => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2015-10-21T07:28:00Z'))
+    const client = new HamletClient('test')
+    const pending = batch([{ attachment_id: 'large' }])
+    request.mockResolvedValueOnce(new Response('busy', { status: 429, headers: { 'Retry-After': header } }))
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    vi.advanceTimersByTime(89_999)
+    expect(await client.batch()).toBeNull()
+    expect(request).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    request.mockResolvedValueOnce(Response.json(pending)).mockResolvedValueOnce(new Response('success'))
+    const parts = await client.input((await client.batch())!, 'child')
+    expect(parts[1].text).toContain(join('large', 'attachment'))
+})
+
+it('releases a batch at the deadline without violating a longer Retry-After', async () => {
+    vi.useFakeTimers()
+    const client = new HamletClient('test')
+    const pending = batch([{ attachment_id: 'large' }])
+    request.mockResolvedValueOnce(new Response('busy', { status: 503, headers: { 'Retry-After': '600' } }))
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    vi.advanceTimersByTime(300_000)
+    request.mockResolvedValueOnce(Response.json(pending))
+    const parts = await client.input((await client.batch())!, 'child')
+    expect(parts[1].text).toContain('重试上限')
+    expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('continues a slow download beyond a minute while chunks keep arriving', async () => {
+    vi.useFakeTimers()
+    const client = new HamletClient('test')
+    request.mockImplementationOnce(async (_, init) => new Response(new ReadableStream({
+        pull(stream) {
+            vi.advanceTimersByTime(20_000)
+            if (init.signal.aborted) throw new Error('aborted')
+            stream.enqueue(new Uint8Array([1, 2]))
+            if (++chunks === 5) stream.close()
+        },
+    }, { highWaterMark: 0 })))
+    let chunks = 0
+    await client.input(batch([{ attachment_id: 'slow' }]), 'child')
+    const path = join(dir, 'receiver', 'hamlet-files', 'child', 'slow', 'attachment')
+    expect(await readFile(path)).toEqual(Buffer.from([1, 2, 1, 2, 1, 2, 1, 2, 1, 2]))
+    expect(vi.getTimerCount()).toBe(0)
+})
+
+it('aborts a stalled body after 30 seconds and removes the temporary file', async () => {
+    vi.useFakeTimers()
+    const client = new HamletClient('test')
+    request.mockImplementationOnce(async (_, init) => new Response(new ReadableStream({
+        pull(stream) {
+            init.signal.addEventListener('abort', () => stream.error(new Error('idle')))
+            vi.advanceTimersByTime(30_000)
+        },
+    }, { highWaterMark: 0 })))
+    await expect(client.input(batch([{ attachment_id: 'stalled' }]), 'child')).rejects.toThrow('idle')
+    const { readdir } = await import('node:fs/promises')
+    expect(await readdir(join(dir, 'receiver', 'hamlet-files', 'child', 'stalled'))).toEqual([])
+    expect(vi.getTimerCount()).toBe(0)
 })

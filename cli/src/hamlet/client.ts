@@ -2,7 +2,7 @@ import { logger } from '@/ui/logger'
 import { fitFilenameToBytes } from '@/modules/common/filename'
 import { hubFetch } from '@/api/hubProxy'
 import { basename, join, resolve } from 'node:path'
-import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -24,19 +24,34 @@ const attachment = z.union([
 ])
 
 class HubRequestError extends Error {
-    constructor(readonly status: number, message: string) {
+    constructor(readonly status: number, message: string, readonly retryAfter: string | null) {
         super(message)
     }
 }
 
 class InvalidAttachment extends Error {}
 
-const MAX_FILE_RETRIES = 2
+const FILE_RETRY_BUDGET_MS = 5 * 60_000
+const FILE_IDLE_MS = 30_000
+
+function retryDelay(error: unknown, retries: number, now: number): number {
+    const value = error instanceof HubRequestError ? error.retryAfter?.trim() : null
+    if (value) {
+        if (/^\d+$/.test(value)) return Number(value) * 1000
+        const date = Date.parse(value)
+        if (date > now) return date - now
+    }
+    return Math.min(2_000 * 2 ** retries, 60_000)
+}
+
 const permanentFileErrors = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG', 'EINVAL', 'ENOTDIR', 'EISDIR', 'EROFS', 'ELOOP'])
 type SavedFile = { path: string; size: number }
 type FileRetry = {
     batchId: string
     agent: string
+    deadline?: number
+    nextRetryAt: number
+    failed?: { id: string; reason: string }
     retries: number
     saved: Map<string, SavedFile>
 }
@@ -153,7 +168,7 @@ export class HamletClient {
         const headers = new Headers(init.headers)
         headers.set('Authorization', 'Bearer ' + this.token)
         const res = await hubFetch(configuration.apiUrl + '/hamlet/' + path, { ...init, headers })
-        if (!res.ok) throw new HubRequestError(res.status, (await res.text()).slice(0, 1000))
+        if (!res.ok) throw new HubRequestError(res.status, (await res.text()).slice(0, 1000), res.headers.get('retry-after'))
         return res
     }
     private async upload(path: string, imageOnly: boolean) {
@@ -194,30 +209,55 @@ export class HamletClient {
             if (stat?.isFile() && stat.size === cached.size) return cached.path
             saved.delete(id)
         }
-        const response = await this.fetch('attachments/' + encodeURIComponent(id), { signal: AbortSignal.timeout(60_000) })
-        const encoded = response.headers.get('x-filename') ?? ''
-        let name: string
-        try {
-            name = attachmentFilename(decodeURIComponent(encoded))
-        } catch (error) {
-            if (!(error instanceof URIError)) throw error
-            name = 'attachment'
-        }
-        const path = join(dir, name)
+        // Bound inactivity, not total transfer time. Slow downloads may
+        // legitimately run for minutes while continuing to make progress.
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), FILE_IDLE_MS)
         const tmp = join(dir, '.' + randomUUID())
-        const bytes = new Uint8Array(await response.arrayBuffer())
-        if (bytes.length > MAX_GENERATED_IMAGE_BYTES) throw new InvalidAttachment('文件超过 25 MiB')
-        // Redeliveries of the same batch must never expose a partial file.
         try {
-            await writeFile(tmp, bytes, { flag: 'wx', mode: 0o600 })
+            const response = await this.fetch('attachments/' + encodeURIComponent(id), { signal: controller.signal })
+            timer.refresh()
+            let name: string
+            try {
+                name = attachmentFilename(decodeURIComponent(response.headers.get('x-filename') ?? ''))
+            } catch (error) {
+                if (!(error instanceof URIError)) throw error
+                name = 'attachment'
+            }
+            const path = join(dir, name)
+            const output = await open(tmp, 'wx', 0o600)
+            let size = 0
+            try {
+                const reader = response.body?.getReader()
+                while (reader) {
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    if (!value.byteLength) continue
+                    timer.refresh()
+                    size += value.byteLength
+                    if (size > MAX_GENERATED_IMAGE_BYTES) throw new InvalidAttachment('文件超过 25 MiB')
+                    await output.writeFile(value)
+                }
+                controller.signal.throwIfAborted()
+            } finally {
+                clearTimeout(timer)
+                await output.close()
+            }
             await rename(tmp, path)
-        } finally {
+            saved.set(id, { path, size })
+            return path
+        } catch (error) {
+            controller.abort()
             await rm(tmp, { force: true })
+            throw error
+        } finally {
+            clearTimeout(timer)
         }
-        saved.set(id, { path, size: bytes.length })
-        return path
     }
     async batch() {
+        // The Hub holds the unacknowledged batch. Skip heartbeat polls during
+        // backoff without sleeping inside the Runner's heartbeat.
+        if (this.fileRetry && Date.now() < this.fileRetry.nextRetryAt) return null
         return (await (await this.fetch('inbox', { method: 'POST', headers: { 'X-Hamlet-Files': '1' } })).json()) as HamletBatch | null
     }
     async ack(id: string) {
@@ -228,7 +268,7 @@ export class HamletClient {
         const previous = this.fileRetry
         const retry: FileRetry = previous?.batchId === batch.id && previous.agent === agent
             ? previous
-            : { batchId: batch.id, agent, retries: 0, saved: new Map() }
+            : { batchId: batch.id, agent, retries: 0, nextRetryAt: 0, saved: new Map() }
         for (const e of batch.events) {
             parts.push({
                 type: 'text',
@@ -253,14 +293,21 @@ export class HamletClient {
             for (const file of e.files ?? []) {
                 const info = [file.caption && '说明：' + file.caption, 'attachment_id：' + file.attachment_id]
                 try {
-                    info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id, retry.saved))
+                    if (retry.failed?.id === file.attachment_id && retry.deadline !== undefined && Date.now() >= retry.deadline) {
+                        info.push('下载失败（' + retry.failed.reason + '），已达批次重试上限')
+                    } else {
+                        info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id, retry.saved))
+                    }
                 } catch (error) {
                     const failure = fileFailure(error)
                     logger.debug('[Hamlet] File download', file.attachment_id, failure.reason)
                     // Bound retries across the whole batch. A broken attachment
                     // must not keep this or subsequent inbox messages queued forever.
-                    if (failure.retry && retry.retries < MAX_FILE_RETRIES) {
-                        retry.retries++
+                    const now = Date.now()
+                    if (failure.retry && now < (retry.deadline ?? Infinity)) {
+                        retry.deadline ??= now + FILE_RETRY_BUDGET_MS
+                        retry.nextRetryAt = Math.min(retry.deadline, now + retryDelay(error, retry.retries++, now))
+                        retry.failed = { id: file.attachment_id, reason: failure.reason }
                         this.fileRetry = retry
                         throw error
                     }
