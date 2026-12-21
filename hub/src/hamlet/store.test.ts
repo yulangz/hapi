@@ -340,7 +340,7 @@ test('only the owner can request or cancel a transfer, and stale submissions can
     expect(db.agent(main.id)).toEqual(main)
 })
 
-test('fresh main agents use Astra while explicit models and child defaults are preserved', async () => {
+test('main and nested agents default to Astra and respect explicit models', async () => {
     const launched: string[] = []
     const engine = {
         getMachineByNamespace: () => ({ active: true, id: 'hub', metadata: { capabilities: ['hamlet'] } }),
@@ -358,7 +358,10 @@ test('fresh main agents use Astra while explicit models and child defaults are p
     await service.create('default', null, 'main', config)
     await service.create('default', main.id, 'worker', config)
     await service.create('another', null, 'main', { ...config, model: 'custom' })
-    expect(launched).toEqual(['gpt-6.3-astra', 'gpt-6.2-sol', 'custom'])
+    const parent = await service.create('default', main.id, 'custom-worker', { ...config, model: 'custom' })
+    if (!parent) throw new Error('Expected the custom worker to be registered')
+    await service.create('default', parent.agent_id, 'nested', config)
+    expect(launched).toEqual(['gpt-6.3-astra', 'gpt-6.3-astra', 'custom', 'custom', 'gpt-6.3-astra'])
 })
 
 test('a preparation turn without a document can be retried without losing the old main', () => {

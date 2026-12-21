@@ -2,10 +2,8 @@ import type { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import { mainAgentPrompt } from '@hamlet/protocol/hamlet'
+import { defaultAgentModel, mainAgentPrompt } from '@hamlet/protocol/hamlet'
 import type { Agent } from './store'
-
-export const mainAgentModel = 'gpt-6.3-astra'
 
 // Intentionally independent of hamlet_agents: a receipt outlives both generations.
 export const handoffSchema = `
@@ -70,7 +68,7 @@ export function transferMain(db: Database, actor: Agent, next: string) {
     db.run('UPDATE hamlet_agents SET namespace=? WHERE id=?', [randomUUID(), old])
     db.run(`INSERT INTO hamlet_agents(id,namespace,parent_id,machine_id,request_id,name,description,launch_config,token)
         SELECT ?,?,NULL,machine_id,request_id,name,description,json_set(launch_config,'$.model',?),?
-        FROM hamlet_agents WHERE id=?`, [next, actor.namespace, mainAgentModel, randomUUID(), old])
+        FROM hamlet_agents WHERE id=?`, [next, actor.namespace, defaultAgentModel, randomUUID(), old])
 
     // Retire only the transfer request. Other unacknowledged mail must follow
     // the successor's initial batch, even if the old runner had claimed it.
