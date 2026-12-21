@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -8,6 +8,10 @@ import { attachmentFilename, HamletClient, managedTools } from './client'
 import type { HamletBatch } from '@hamlet/protocol/hamlet'
 
 const request = vi.hoisted(() => vi.fn())
+vi.mock('node:fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>()
+    return { ...fs, rename: vi.fn(fs.rename) }
+})
 vi.mock('@/api/hubProxy', () => ({ hubFetch: request }))
 vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
 vi.mock('@/configuration', () => ({ configuration: { happyHomeDir: '', apiUrl: 'http://localhost' } }))
@@ -108,26 +112,69 @@ it('preserves legal colons and fits filenames to the receiving filesystem', asyn
     expect(await readFile(path, 'utf8')).toBe('data')
 })
 
-it.each([403, 404, 410])('explains HTTP %i and still delivers the remaining files', async status => {
+it.each([400, 403, 404, 410, 413, 422])('explains HTTP %i and still delivers the remaining files', async status => {
     request.mockResolvedValueOnce(new Response('private response', { status }))
         .mockResolvedValueOnce(new Response('ok'))
     const input = await new HamletClient('test').input(batch([{ attachment_id: 'missing' }, { attachment_id: 'next' }]), 'child')
     expect(input[1].text).toContain('HTTP ' + status)
     expect(input[1].text).not.toContain('private response')
-    expect(logger.debug).toHaveBeenCalledWith('[Hamlet] File download', 'missing', status)
+    expect(logger.debug).toHaveBeenCalledWith('[Hamlet] File download', 'missing', 'HTTP ' + status)
     expect(input[2].text).toContain(join('next', 'attachment'))
 })
 
-it.each([429, 503, 'network', 'timeout'])('leaves the batch available for retry after %s', async failure => {
+it.each([408, 429, 503, 'network', 'timeout'])('leaves the batch available for retry after %s', async failure => {
     const client = new HamletClient('test')
     const pending = batch([{ attachment_id: 'one' }, { attachment_id: 'two' }])
     request.mockResolvedValueOnce(new Response('first'))
     if (typeof failure === 'number') request.mockResolvedValueOnce(new Response('busy', { status: failure }))
     else request.mockRejectedValueOnce(new Error(failure))
     await expect(client.input(pending, 'child')).rejects.toThrow()
-    request.mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(new Response('second'))
+    request.mockResolvedValueOnce(new Response('second'))
     const retry = await client.input(pending, 'child')
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(request.mock.calls[2][0]).toMatch(/attachments\/two$/)
     expect(retry[1].text).toContain(join('one', 'attachment'))
     expect(retry[2].text).toContain(join('two', 'attachment'))
     expect(await readFile(join(dir, 'receiver', 'hamlet-files', 'child', 'two', 'attachment'), 'utf8')).toBe('second')
+})
+
+it('reports rename EPERM without blocking the next attachment or leaving a partial file', async () => {
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }))
+    request.mockResolvedValueOnce(new Response('locked')).mockResolvedValueOnce(new Response('ok'))
+    const input = await new HamletClient('test').input(batch([{ attachment_id: 'locked' }, { attachment_id: 'next' }]), 'child')
+    expect(input[1].text).toContain('EPERM')
+    expect(input[2].text).toContain(join('next', 'attachment'))
+    const { readdir } = await import('node:fs/promises')
+    expect(await readdir(join(dir, 'receiver', 'hamlet-files', 'child', 'locked'))).toEqual([])
+})
+
+it.each(['network', '503'])('bounds repeated %s failures across the batch and resets for a new batch', async failure => {
+    const client = new HamletClient('test')
+    const pending = batch([{ attachment_id: 'broken' }, { attachment_id: 'also-broken' }])
+    pending.events.push({ ...pending.events[0], seq: 2, text: 'next message', files: [] })
+    request.mockImplementation(async () => {
+        if (failure === '503') return new Response('busy', { status: 503 })
+        throw Object.assign(new Error('offline'), { code: 'ECONNRESET' })
+    })
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    const input = await client.input(pending, 'child')
+    for (const part of input.slice(1, 3)) {
+        expect(part.text).toContain('重试上限')
+        expect(part.text).toContain(failure === '503' ? 'HTTP 503' : 'ECONNRESET')
+    }
+    expect(input[3].text).toContain('next message')
+    await expect(client.input({ ...pending, id: 'next' }, 'child')).rejects.toThrow()
+})
+
+it('downloads an earlier file again if it was removed before the retry', async () => {
+    const client = new HamletClient('test')
+    const pending = batch([{ attachment_id: 'one' }, { attachment_id: 'two' }])
+    request.mockResolvedValueOnce(new Response('first')).mockRejectedValueOnce(new Error('offline'))
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    const path = join(dir, 'receiver', 'hamlet-files', 'child', 'one', 'attachment')
+    await rm(path)
+    request.mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(new Response('second'))
+    await client.input(pending, 'child')
+    expect(await readFile(path, 'utf8')).toBe('first')
 })

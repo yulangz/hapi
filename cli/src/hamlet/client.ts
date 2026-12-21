@@ -31,6 +31,32 @@ class HubRequestError extends Error {
 
 class InvalidAttachment extends Error {}
 
+const MAX_FILE_RETRIES = 2
+const permanentFileErrors = new Set(['EACCES', 'EPERM', 'ENAMETOOLONG', 'EINVAL', 'ENOTDIR', 'EISDIR', 'EROFS', 'ELOOP'])
+type SavedFile = { path: string; size: number }
+type FileRetry = {
+    batchId: string
+    agent: string
+    retries: number
+    saved: Map<string, SavedFile>
+}
+
+function fileFailure(error: unknown): { retry: boolean; reason: string } {
+    if (error instanceof InvalidAttachment) return { retry: false, reason: error.message }
+    if (error instanceof HubRequestError) {
+        const status = error.status
+        return {
+            retry: status === 408 || status === 429 || (status >= 500 && status < 600),
+            reason: 'HTTP ' + status,
+        }
+    }
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) {
+        return { retry: !permanentFileErrors.has(code), reason: code }
+    }
+    return { retry: true, reason: error instanceof Error ? error.name : '未知错误' }
+}
+
 export function attachmentFilename(name: string, windows = process.platform === 'win32'): string {
     // Keep the sender's filename where possible. Directory components are
     // checked separately and never derived from this display name.
@@ -119,6 +145,9 @@ export function forSession(id: string) {
         : undefined
 }
 export class HamletClient {
+    // Inbox polls are serial. Keep only the interrupted batch, never file contents.
+    private fileRetry?: FileRetry
+
     constructor(private token: string) {}
     async fetch(path: string, init: RequestInit = {}) {
         const headers = new Headers(init.headers)
@@ -150,10 +179,22 @@ export class HamletClient {
         }
         return refs
     }
-    private async downloadFile(agent: string, id: string) {
+    private async downloadFile(agent: string, id: string, saved: Map<string, SavedFile>) {
         checkPathComponent(agent)
         checkPathComponent(id)
-        const response = await this.fetch('attachments/' + encodeURIComponent(id))
+        let dir = resolve(configuration.happyHomeDir)
+        for (const component of ['hamlet-files', agent, id]) {
+            dir = join(dir, component)
+            await mkdir(dir, { recursive: true, mode: 0o700 })
+            if (!(await lstat(dir)).isDirectory()) throw new InvalidAttachment('附件目录无效')
+        }
+        const cached = saved.get(id)
+        if (cached) {
+            const stat = await lstat(cached.path).catch(() => null)
+            if (stat?.isFile() && stat.size === cached.size) return cached.path
+            saved.delete(id)
+        }
+        const response = await this.fetch('attachments/' + encodeURIComponent(id), { signal: AbortSignal.timeout(60_000) })
         const encoded = response.headers.get('x-filename') ?? ''
         let name: string
         try {
@@ -161,12 +202,6 @@ export class HamletClient {
         } catch (error) {
             if (!(error instanceof URIError)) throw error
             name = 'attachment'
-        }
-        let dir = resolve(configuration.happyHomeDir)
-        for (const component of ['hamlet-files', agent, id]) {
-            dir = join(dir, component)
-            await mkdir(dir, { recursive: true, mode: 0o700 })
-            if (!(await lstat(dir)).isDirectory()) throw new InvalidAttachment('附件目录无效')
         }
         const path = join(dir, name)
         const tmp = join(dir, '.' + randomUUID())
@@ -179,6 +214,7 @@ export class HamletClient {
         } finally {
             await rm(tmp, { force: true })
         }
+        saved.set(id, { path, size: bytes.length })
         return path
     }
     async batch() {
@@ -189,6 +225,10 @@ export class HamletClient {
     }
     async input(batch: HamletBatch, agent: string) {
         const parts: { type: string; text?: string; path?: string }[] = []
+        const previous = this.fileRetry
+        const retry: FileRetry = previous?.batchId === batch.id && previous.agent === agent
+            ? previous
+            : { batchId: batch.id, agent, retries: 0, saved: new Map() }
         for (const e of batch.events) {
             parts.push({
                 type: 'text',
@@ -213,23 +253,23 @@ export class HamletClient {
             for (const file of e.files ?? []) {
                 const info = [file.caption && '说明：' + file.caption, 'attachment_id：' + file.attachment_id]
                 try {
-                    info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id))
+                    info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id, retry.saved))
                 } catch (error) {
-                    // Leave transient failures unacknowledged. pollInbox will
-                    // retry the same batch, including any earlier attachments.
-                    const status = error instanceof HubRequestError ? error.status : undefined
-                    logger.debug('[Hamlet] File download', file.attachment_id, status ?? error)
-                    if (error instanceof InvalidAttachment) {
-                        info.push('下载失败，' + error.message)
-                    } else if (status === 403 || status === 404 || status === 410) {
-                        info.push('下载失败，附件不存在或无权访问（HTTP ' + status + '），请联系发送方重发')
-                    } else {
+                    const failure = fileFailure(error)
+                    logger.debug('[Hamlet] File download', file.attachment_id, failure.reason)
+                    // Bound retries across the whole batch. A broken attachment
+                    // must not keep this or subsequent inbox messages queued forever.
+                    if (failure.retry && retry.retries < MAX_FILE_RETRIES) {
+                        retry.retries++
+                        this.fileRetry = retry
                         throw error
                     }
+                    info.push('下载失败（' + failure.reason + '）' + (failure.retry ? '，已达批次重试上限' : ''))
                 }
                 parts.push({ type: 'text', text: '[文件 · ' + info.filter(Boolean).join(' · ') + ']' })
             }
         }
+        if (this.fileRetry === retry) this.fileRetry = undefined
         return parts
     }
     register(server: McpServer, session: ApiSessionClient, cwd: string) {
