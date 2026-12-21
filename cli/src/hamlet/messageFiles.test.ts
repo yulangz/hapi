@@ -3,12 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { configuration } from '@/configuration'
-import { HamletClient, managedTools } from './client'
+import { logger } from '@/ui/logger'
+import { attachmentFilename, HamletClient, managedTools } from './client'
 import type { HamletBatch } from '@hamlet/protocol/hamlet'
 
-vi.mock('@/configuration', () => ({ configuration: { happyHomeDir: '' } }))
+const request = vi.hoisted(() => vi.fn())
+vi.mock('@/api/hubProxy', () => ({ hubFetch: request }))
+vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn() } }))
+vi.mock('@/configuration', () => ({ configuration: { happyHomeDir: '', apiUrl: 'http://localhost' } }))
 let dir: string
 beforeEach(async () => {
+    request.mockReset()
     dir = await mkdtemp(join(tmpdir(), 'hamlet-file-'))
     Object.assign(configuration, { happyHomeDir: join(dir, 'receiver') })
 })
@@ -70,7 +75,7 @@ it('delivers same-name files to distinct private absolute paths, including on re
     }
 })
 
-it('rejects unsafe names and linked directories without dropping the next file', async () => {
+it('sanitizes filenames but rejects unsafe IDs and linked directories without dropping the next file', async () => {
     const client = new HamletClient('test')
     const base = join(dir, 'receiver', 'hamlet-files', 'child')
     await mkdir(base, { recursive: true })
@@ -79,8 +84,50 @@ it('rejects unsafe names and linked directories without dropping the next file',
         headers: { 'X-Filename': encodeURIComponent(path.endsWith('/bad') ? '../outside' : 'result') },
     }))
     const input = await client.input(batch(['bad', 'linked', '..', 'good'].map(attachment_id => ({ attachment_id }))), 'child')
-    for (const part of input.slice(1, 4)) expect(part.text).toContain('下载失败')
+    expect(await readFile(join(base, 'bad', '.._outside'), 'utf8')).toBe('ok')
+    for (const part of input.slice(2, 4)) expect(part.text).toContain('下载失败')
     await expect(stat(join(dir, 'result'))).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(stat(join(base, 'outside'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(input[4].text).toContain(join(base, 'good', 'result'))
+})
+
+it('preserves legal colons and fits filenames to the receiving filesystem', async () => {
+    const name = 'report 10:30.csv'
+    expect(attachmentFilename(name, false)).toBe(name)
+    expect(attachmentFilename(name, true)).toBe('report 10_30.csv')
+    expect(attachmentFilename('a*?"<>|.csv. ', true)).toBe('a______.csv')
+    expect(attachmentFilename('CON.txt', true)).toBe('_CON.txt')
+    for (const bad of ['', '.', '..']) expect(attachmentFilename(bad)).toBe('attachment')
+    const long = attachmentFilename('数据'.repeat(80) + '.csv')
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(255)
+    expect(long).toMatch(/^[数据]+\.csv$/)
+    request.mockResolvedValueOnce(new Response('data', { headers: { 'X-Filename': encodeURIComponent(name) } }))
+    const input = await new HamletClient('test').input(batch([{ attachment_id: 'id' }]), 'child')
+    const path = join(dir, 'receiver', 'hamlet-files', 'child', 'id', attachmentFilename(name))
+    expect(input[1].text).toContain(path)
+    expect(await readFile(path, 'utf8')).toBe('data')
+})
+
+it.each([403, 404, 410])('explains HTTP %i and still delivers the remaining files', async status => {
+    request.mockResolvedValueOnce(new Response('private response', { status }))
+        .mockResolvedValueOnce(new Response('ok'))
+    const input = await new HamletClient('test').input(batch([{ attachment_id: 'missing' }, { attachment_id: 'next' }]), 'child')
+    expect(input[1].text).toContain('HTTP ' + status)
+    expect(input[1].text).not.toContain('private response')
+    expect(logger.debug).toHaveBeenCalledWith('[Hamlet] File download', 'missing', status)
+    expect(input[2].text).toContain(join('next', 'attachment'))
+})
+
+it.each([429, 503, 'network', 'timeout'])('leaves the batch available for retry after %s', async failure => {
+    const client = new HamletClient('test')
+    const pending = batch([{ attachment_id: 'one' }, { attachment_id: 'two' }])
+    request.mockResolvedValueOnce(new Response('first'))
+    if (typeof failure === 'number') request.mockResolvedValueOnce(new Response('busy', { status: failure }))
+    else request.mockRejectedValueOnce(new Error(failure))
+    await expect(client.input(pending, 'child')).rejects.toThrow()
+    request.mockResolvedValueOnce(new Response('first')).mockResolvedValueOnce(new Response('second'))
+    const retry = await client.input(pending, 'child')
+    expect(retry[1].text).toContain(join('one', 'attachment'))
+    expect(retry[2].text).toContain(join('two', 'attachment'))
+    expect(await readFile(join(dir, 'receiver', 'hamlet-files', 'child', 'two', 'attachment'), 'utf8')).toBe('second')
 })

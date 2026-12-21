@@ -1,3 +1,5 @@
+import { logger } from '@/ui/logger'
+import { fitFilenameToBytes } from '@/modules/common/filename'
 import { hubFetch } from '@/api/hubProxy'
 import { basename, join, resolve } from 'node:path'
 import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -21,9 +23,29 @@ const attachment = z.union([
     z.object({ attachment_id: z.string().min(1), caption: z.string().optional() }),
 ])
 
+class HubRequestError extends Error {
+    constructor(readonly status: number, message: string) {
+        super(message)
+    }
+}
+
+class InvalidAttachment extends Error {}
+
+export function attachmentFilename(name: string, windows = process.platform === 'win32'): string {
+    // Keep the sender's filename where possible. Directory components are
+    // checked separately and never derived from this display name.
+    let safe = name.replace(/[\\/\x00-\x1f]/g, '_')
+    if (windows) {
+        safe = safe.replace(/[:*?"<>|]/g, '_').replace(/[. ]+$/, '')
+        if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(safe)) safe = '_' + safe
+    }
+    if (!safe || safe === '.' || safe === '..') return 'attachment'
+    return fitFilenameToBytes(safe, 255)
+}
+
 function checkPathComponent(value: string) {
     if (!value || value === '.' || value === '..' || /[\\/:\x00-\x1f]/.test(value)) {
-        throw new Error('Invalid attachment path component')
+        throw new InvalidAttachment('附件或接收方 ID 不合法')
     }
 }
 export const managedTools = {
@@ -102,7 +124,7 @@ export class HamletClient {
         const headers = new Headers(init.headers)
         headers.set('Authorization', 'Bearer ' + this.token)
         const res = await hubFetch(configuration.apiUrl + '/hamlet/' + path, { ...init, headers })
-        if (!res.ok) throw new Error((await res.text()).slice(0, 1000))
+        if (!res.ok) throw new HubRequestError(res.status, (await res.text()).slice(0, 1000))
         return res
     }
     private async upload(path: string, imageOnly: boolean) {
@@ -132,18 +154,24 @@ export class HamletClient {
         checkPathComponent(agent)
         checkPathComponent(id)
         const response = await this.fetch('attachments/' + encodeURIComponent(id))
-        const name = decodeURIComponent(response.headers.get('x-filename') ?? '')
-        checkPathComponent(name)
+        const encoded = response.headers.get('x-filename') ?? ''
+        let name: string
+        try {
+            name = attachmentFilename(decodeURIComponent(encoded))
+        } catch (error) {
+            if (!(error instanceof URIError)) throw error
+            name = 'attachment'
+        }
         let dir = resolve(configuration.happyHomeDir)
         for (const component of ['hamlet-files', agent, id]) {
             dir = join(dir, component)
             await mkdir(dir, { recursive: true, mode: 0o700 })
-            if (!(await lstat(dir)).isDirectory()) throw new Error('Invalid attachment directory')
+            if (!(await lstat(dir)).isDirectory()) throw new InvalidAttachment('附件目录无效')
         }
         const path = join(dir, name)
         const tmp = join(dir, '.' + randomUUID())
         const bytes = new Uint8Array(await response.arrayBuffer())
-        if (bytes.length > MAX_GENERATED_IMAGE_BYTES) throw new Error('File too large')
+        if (bytes.length > MAX_GENERATED_IMAGE_BYTES) throw new InvalidAttachment('文件超过 25 MiB')
         // Redeliveries of the same batch must never expose a partial file.
         try {
             await writeFile(tmp, bytes, { flag: 'wx', mode: 0o600 })
@@ -186,9 +214,18 @@ export class HamletClient {
                 const info = [file.caption && '说明：' + file.caption, 'attachment_id：' + file.attachment_id]
                 try {
                     info.push('本机绝对路径：' + await this.downloadFile(agent, file.attachment_id))
-                } catch {
-                    // One missing file must not block every later inbox event.
-                    info.push('下载失败，请联系发送方重发')
+                } catch (error) {
+                    // Leave transient failures unacknowledged. pollInbox will
+                    // retry the same batch, including any earlier attachments.
+                    const status = error instanceof HubRequestError ? error.status : undefined
+                    logger.debug('[Hamlet] File download', file.attachment_id, status ?? error)
+                    if (error instanceof InvalidAttachment) {
+                        info.push('下载失败，' + error.message)
+                    } else if (status === 403 || status === 404 || status === 410) {
+                        info.push('下载失败，附件不存在或无权访问（HTTP ' + status + '），请联系发送方重发')
+                    } else {
+                        throw error
+                    }
                 }
                 parts.push({ type: 'text', text: '[文件 · ' + info.filter(Boolean).join(' · ') + ']' })
             }
