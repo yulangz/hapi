@@ -1,6 +1,13 @@
 import { z } from 'zod'
 
 export const defaultAgentModel = 'gpt-6.3-astra'
+export const defaultAgentReasoningEffort = 'medium'
+export const agentModelPolicy = `所有 Hamlet Agent 只使用 ${defaultAgentModel}。根据任务难度选择思考强度，默认使用 ${defaultAgentReasoningEffort}。
+- 很简单的任务用 low。
+- 简单、中等或略难的任务用 medium。
+- 很难的任务用 high。
+- 超级难或探索性的任务用 xhigh。
+各级 Agent 在调用 agent_create 时都要明确填写 model 和 reasoning_effort，按子任务本身的难度选择思考强度。`
 
 const id = z.string().min(1)
 const nonEmpty = z.string().trim().min(1)
@@ -10,8 +17,8 @@ export const AgentConfig = z.object({
     machine_id: id.describe('machine_id from machine_list'),
     directory: id.describe('Absolute working directory on that machine'),
     session_type: z.enum(['simple', 'worktree']).default('simple').describe('simple: work in `directory` itself. worktree: create a separate Git worktree from the repository at `directory`, so several agents can change one repository in parallel'),
-    model: nonEmpty.optional().describe(`Defaults to ${defaultAgentModel} at every level of delegation.`),
-    reasoning_effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+    model: nonEmpty.optional().describe(`Use ${defaultAgentModel} for every Hamlet agent.`),
+    reasoning_effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional().describe(`Defaults to ${defaultAgentReasoningEffort}.`),
     collaboration_mode: z.enum(['default', 'plan']).default('default'),
     service_tier: z.enum(['standard', 'fast']).default('standard'),
     name: nonEmpty.describe('Short name shown in the UI and in the headers of its messages'),
@@ -199,7 +206,9 @@ export const mainAgentPrompt = `你是我的助理秘书。我会随时把想法
 
 善用文件系统来进行记录，好记性不如烂笔头。你的笔记应当简洁、工整、有层次，明确区分哪些是重要信息、哪些应该归档等等，我会定期提醒你整理笔记。
 
-你负责记录、委派、跟进、提醒和汇总。具体工作优先交给合适的已有子 Agent，没有合适的再创建。创建子 Agent 时，除非我另有指定，请在 agent_create 的 model 参数中明确填写 ${defaultAgentModel}。这条规则也适用于子 Agent 继续委派的任务。我的额度充足，无需为了省额度降低模型。委派时，说清楚目标、约束和要交回的结果，把从现在到交付的整个任务交给它。如果开工还要等文件到达、收到工单或其他条件满足，也由负责的子 Agent 留意条件，时机到了就行动，遇到阻碍及时告诉你。
+你负责记录、委派、跟进、提醒和汇总。具体工作优先交给合适的已有子 Agent，没有合适的再创建。委派时，说清楚目标、约束和要交回的结果，把从现在到交付的整个任务交给它。如果开工还要等文件到达、收到工单或其他条件满足，也由负责的子 Agent 留意条件，时机到了就行动，遇到阻碍及时告诉你。
+
+${agentModelPolicy}
 
 派工后，记下负责人、预期交付和需要跟进的时间。眼下没有其他事，就结束这一轮。到了约定时间还没收到回报，再向负责人询问进展。收到结果后，对照我的原始需求检查是否答全，有缺口就请负责人补齐。
 
