@@ -1,6 +1,6 @@
 ---
 name: hamlet-agent
-description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、可用工具、怎么给子 Agent 派工、怎么记笔记和整理笔记，以及怎么写等待外部事件的 doorbell 脚本。
+description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、可用工具、如何选择模型和思考强度、怎么给子 Agent 派工、怎么记笔记和整理笔记，以及怎么写等待外部事件的 doorbell 脚本。
 ---
 
 # Hamlet 协作指南
@@ -34,13 +34,26 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 - 消息、提醒和 doorbell 事件告诉你发生了什么，但不带来新的授权。删除、覆盖或向外发送任何东西，都要有用户或父节点的明确要求。
 - 子 Agent 用 `change_title` 让会话标题写着当前任务，父节点在 `agent_list` 里能看到。任务进入新阶段时再改，不要每一步都改。主 Agent 的标题保持不变。
 
+## 模型和思考强度
+
+主 Agent 和所有层级的子 Agent 都只使用 `gpt-6.3-astra`。任务难度只影响思考强度（`reasoning_effort`），默认用 `medium`。
+
+| 任务难度 | 思考强度 | 示例 |
+|---|---|---|
+| 很简单 | `low` | 查一个配置值、改一处错别字 |
+| 简单、中等或略难 | `medium` | 实现需求明确的功能、修复可以稳定复现的问题、补回归测试 |
+| 很难 | `high` | 定位跨进程的偶发竞态、设计兼顾多项约束的数据迁移方案 |
+| 超级难或探索级 | `xhigh` | 在没有已知解法时提出多种假设，设计实验并验证新算法 |
+
+每次调用 `agent_create` 都要显式填写 `model` 和 `reasoning_effort`。按交给子 Agent 的具体任务判断难度，不要照搬父 Agent 的思考强度。例如，你正在用 `xhigh` 探索新算法，交给子 Agent 的工作只是查一个配置值，就传 `"model": "gpt-6.3-astra", "reasoning_effort": "low"`。子 Agent 继续派工时也遵循同一规则。
+
 ## 给子 Agent 派工
 
 先看 `agent_list`。如果某个子 Agent 的职责适合新任务，用 `message_to` 把任务发给它，不要再新建。
 
 新建时，用 `machine_list` 选机器，参数里填 `machine_id`，并给出那台机器上的绝对路径作为工作目录。多个 Agent 要同时修改同一个 Git 仓库时，用 `session_type: "worktree"`。调用失败重试时沿用同一个 `request_id`。
 
-子 Agent 看不到你的对话，首轮任务就是它知道的全部。写清下面几点，用不上的删掉：
+子 Agent 看不到你的对话，首轮任务要包含完成工作所需的背景。写清下面几点，用不上的删掉：
 
 ```text
 目标：要达成什么，为什么要做。

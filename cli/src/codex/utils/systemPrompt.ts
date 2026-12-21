@@ -5,6 +5,7 @@
  * to set appropriate chat session titles.
  */
 
+import { agentModelPolicy } from '@hamlet/protocol/hamlet';
 import { trimIdent } from '@/utils/trimIdent';
 import { buildSessionCitationSteerInstruction } from '@hamlet/protocol/sessionCitation';
 import { DISPLAY_IMAGE_PROMPT_CODEX, DISPLAY_MEDIA_PROMPT_CODEX, DISPLAY_VIDEO_PROMPT_CODEX } from '@/modules/common/displayImagePrompt';
@@ -35,12 +36,10 @@ export const TITLE_INSTRUCTION = trimIdent(`
  * The system prompt to inject via developer_instructions in local mode.
  * Session-summary contract is resolved at call time (hub toggle / env).
  *
- * Hamlet managed sessions add nothing here: they run on Codex's own base
- * instructions, and everything Hamlet-specific is carried by the tool
- * descriptions (always present, never compacted) and by the bundled guide.
+ * Every managed agent needs the model policy even with a custom task prompt.
  */
 export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
-    if (env.HAMLET_AGENT_ID) return ''
+    if (env.HAMLET_AGENT_ID) return agentModelPolicy;
     return withSessionSummaryInstruction(TITLE_INSTRUCTION, env)
 }
 

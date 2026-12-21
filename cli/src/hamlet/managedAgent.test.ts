@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { getCodexSystemPrompt } from '@/codex/utils/systemPrompt'
 import { HamletClient, managedTools } from './client'
-import { hamletToolDescriptions, mainAgentPrompt } from '@hamlet/protocol/hamlet'
+import { agentModelPolicy, hamletToolDescriptions, mainAgentPrompt } from '@hamlet/protocol/hamlet'
 import { removeLegacyManagedSkill } from './legacySkill'
 import { runtimePath } from '@/projectPath'
 
@@ -51,9 +51,14 @@ it('gives the main agent the user\'s brief without a Hamlet header', async () =>
     expect(parts[0].text).toContain('不逐步播报进度')
 })
 
-it('leaves managed sessions on Codex defaults and carries the protocol in tool descriptions', () => {
+it('includes the model policy for every managed session and keeps it out of ordinary sessions', () => {
     for (const env of [{ HAMLET_AGENT_ID: 'child' }, { HAMLET_AGENT_ID: 'main', HAMLET_MAIN: '1', HAMLET_SESSION_SUMMARY_CONTRACT: '1' }]) {
-        expect(getCodexSystemPrompt(env)).toBe('')
+        expect(getCodexSystemPrompt(env)).toBe(agentModelPolicy)
+    }
+    expect(getCodexSystemPrompt({})).not.toContain(agentModelPolicy)
+    expect(mainAgentPrompt).toContain(agentModelPolicy)
+    for (const rule of ['gpt-6.3-astra', '很简单的任务用 low', '简单、中等或略难的任务用 medium', '很难的任务用 high', '超级难或探索性的任务用 xhigh']) {
+        expect(agentModelPolicy).toContain(rule)
     }
     expect(getCodexSystemPrompt({ HAMLET_SESSION_SUMMARY_CONTRACT: '1' })).toContain('AGENT_NOTIFY_SUMMARY')
     expect(hamletToolDescriptions.message_to).toContain('only visible in your own session')

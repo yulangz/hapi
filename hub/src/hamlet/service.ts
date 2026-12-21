@@ -1,5 +1,4 @@
-import { mainAgentModel } from './handoff'
-import { hamletTools, mainAgentDreamPrompt, mainAgentDreamSchedule, type HamletTool, type AgentConfig, type HamletBatch, type HamletTurn } from '@hamlet/protocol/hamlet'
+import { defaultAgentModel, defaultAgentReasoningEffort, hamletTools, mainAgentDreamPrompt, mainAgentDreamSchedule, type HamletTool, type AgentConfig, type HamletBatch, type HamletTurn } from '@hamlet/protocol/hamlet'
 import type { SyncEngine } from '../sync/syncEngine'
 import { RpcTargetMissingError, type RpcGateway } from '../sync/rpcGateway'
 import type { HamletStore, Agent, AgentCard } from './store'
@@ -62,7 +61,8 @@ export class HamletService {
         const machine = this.engine.getMachineByNamespace(agent.machine_id, agent.namespace)
         if (!machine?.active) throw new Error('machine_offline')
         const config = JSON.parse(agent.launch_config) as AgentConfig
-        const model = config.model ?? (agent.parent_id === null ? mainAgentModel : 'gpt-6.2-sol')
+        const model = config.model ?? defaultAgentModel
+        const reasoningEffort = config.reasoning_effort ?? defaultAgentReasoningEffort
         const session =
             this.engine.getSession(agent.id) ??
             this.engine.getOrCreateSession(
@@ -80,7 +80,7 @@ export class HamletService {
                 agent.namespace,
                 model,
                 undefined,
-                config.reasoning_effort,
+                reasoningEffort,
                 agent.id,
             )
         if (session.active) return
@@ -90,7 +90,7 @@ export class HamletService {
             nativeId ? session.metadata!.path : config.directory,
             'codex',
             session.model ?? model,
-            config.reasoning_effort,
+            session.modelReasoningEffort ?? reasoningEffort,
             true,
             nativeId ? 'simple' : config.session_type,
             undefined,
