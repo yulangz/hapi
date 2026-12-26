@@ -330,10 +330,13 @@ export class HamletStore {
             .all()
     }
     private claimedBatch(agent: string, id: string, busy: boolean): HamletBatch | null {
-        const uncertain = this.deliveries.isUncertain(agent, id)
-        if (uncertain || busy !== id.startsWith('hamlet:due:')) {
-            return { id, events: [], reconcile_only: true, ...(uncertain ? { uncertain: true } : {}) }
+        const unresolved = this.deliveries.unresolved(agent, id)
+        if (unresolved) {
+            const { thread_id, turn_id } = unresolved
+            return { id, events: [], reconcile_only: true, uncertain: true,
+                ...(thread_id && turn_id ? { target: { thread_id, turn_id } } : {}) }
         }
+        if (busy !== id.startsWith('hamlet:due:')) return { id, events: [], reconcile_only: true }
         const events = this.batchEvents(agent, id)
         return events.length ? { id, events } : null
     }
@@ -353,13 +356,23 @@ export class HamletStore {
             return this.claimedBatch(agent, id, true)
         }).immediate()
     }
-    release(agent: string, batch: string) {
-        // Called only after the owning Runner proves the batch wasn't
-        // submitted (or a native queued submission was successfully removed).
-        this.db.run(`UPDATE hamlet_inbox SET batch=NULL WHERE agent=?1 AND batch=?2 AND NOT EXISTS (
-            SELECT 1 FROM hamlet_message_queue d JOIN hamlet_inbox i ON d.agent=i.agent AND d.event=i.event
-            WHERE i.agent=?1 AND i.batch=?2 AND d.state!='pending'
-        )`, [agent, batch])
+    release(agent: string, batch: string, target?: HamletBatch['target']) {
+        this.db.transaction(() => {
+            // Ordinary releases cannot clear a pinned or consumed submission.
+            // A negative result applies only to the exact pinned batch and turn.
+            if (target) {
+                const changed = this.db.run(`UPDATE hamlet_message_queue
+                    SET state='pending',target_thread=NULL,target_turn=NULL
+                    WHERE agent=?1 AND state='uncertain' AND target_thread=?3 AND target_turn=?4
+                    AND event IN (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`,
+                    [agent, batch, target.thread_id, target.turn_id])
+                if (!changed.changes) return
+            }
+            this.db.run(`UPDATE hamlet_inbox SET batch=NULL WHERE agent=?1 AND batch=?2 AND NOT EXISTS (
+                SELECT 1 FROM hamlet_message_queue d JOIN hamlet_inbox i USING(agent,event)
+                WHERE i.agent=?1 AND i.batch=?2 AND d.state!='pending'
+            )`, [agent, batch])
+        }).immediate()
     }
     claim(agent: string): HamletBatch | null {
         if (!this.db.query('SELECT 1 FROM hamlet_inbox WHERE agent=? LIMIT 1').get(agent)) return null

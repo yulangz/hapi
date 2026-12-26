@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AgentConfig, hamletTools } from '@hamlet/protocol/hamlet'
+import { AgentConfig, hamletTools, type HamletBatch } from '@hamlet/protocol/hamlet'
 import { Store } from '../store'
 import { HamletStore, type Agent } from './store'
 import { deliveryPolicy, MessageScheduler } from './delivery'
@@ -64,10 +64,11 @@ test('10:10 snapshot includes ABCD exactly once in sequence, excludes reminders 
     expect(snapshot.events.map(e => e.text)).toEqual(['A', 'B', 'C', 'D'])
     expect(db.claimDue(child.id, now)).toEqual(snapshot)
     send('E', 11, 'low')
-    db.deliveries.uncertain(child.id, snapshot.id)
+    const target = { thread_id: 'thread', turn_id: 'long' }
+    expect(db.deliveries.pin(child.id, snapshot.id, target)).toBe(true)
     restart()
     db.release(child.id, snapshot.id)
-    expect(db.claimDue(child.id, now + minute)).toEqual({ id: snapshot.id, events: [], reconcile_only: true, uncertain: true })
+    expect(db.claimDue(child.id, now + minute)).toEqual({ id: snapshot.id, events: [], reconcile_only: true, uncertain: true, target })
     expect(db.claim(child.id)?.id).toBe(snapshot.id)
     expect(db.confirmInbox(child.id, snapshot.id, now + minute)).toHaveLength(4)
     expect(db.confirmInbox(child.id, snapshot.id, now + 2 * minute)).toHaveLength(0)
@@ -114,6 +115,59 @@ test('persistent cooldown constrains normal only, high waits five minutes and ur
     expect(db.batchEvents(child.id, natural.id)).toEqual(natural.events)
     db.ack(child.id, natural.id)
     expect(db.claim(child.id)).toBeNull()
+})
+
+test('pinned deadline survives restart and unlocks later urgent mail and a timer only on matching negative evidence', () => {
+    send('first', 0, 'urgent')
+    const original = db.claimDue(child.id, start)!
+    const target = { thread_id: 'thread', turn_id: 'busy' }
+    expect(db.deliveries.pin(child.id, original.id, target)).toBe(true)
+    expect(db.deliveries.pin(child.id, original.id, target)).toBe(false)
+    expect(db.deliveries.pin(child.id, original.id, { ...target, turn_id: 'other' })).toBe(false)
+    db.addTimer(child.id, 1, null, 'timer')
+    db.fire(1)
+    send('later', 1, 'urgent')
+    restart()
+    const held: HamletBatch = { id: original.id, target, events: [], uncertain: true, reconcile_only: true }
+    for (const stale of [undefined, { ...target, thread_id: 'wrong' }, { ...target, turn_id: 'wrong' }]) {
+        db.release(child.id, original.id, stale)
+        expect(db.claim(child.id)).toEqual(held)
+        expect(db.claimDue(child.id, start + minute)).toEqual(held)
+    }
+    db.release(child.id, original.id, target)
+    const next = db.claim(child.id)!
+    expect(next.id).not.toBe(original.id)
+    expect(next.events.map(e => e.text)).toEqual(['first', 'timer', 'later'])
+    db.release(child.id, original.id, target)
+    expect(db.confirmInbox(child.id, original.id, start + minute)).toEqual([])
+    expect(db.claim(child.id)).toEqual(next)
+    db.ack(child.id, next.id)
+    expect(db.pending()).toEqual([])
+})
+
+test('confirmed urgent pushes debounce per recipient across restart and include the whole next snapshot', () => {
+    send('urgent-1', 0, 'urgent')
+    const first = db.claimDue(child.id, start)!
+    const target = { thread_id: 'thread', turn_id: 'turn' }
+    expect(db.deliveries.pin(child.id, first.id, target)).toBe(true)
+    expect(db.confirmInbox(child.id, first.id, start)).toHaveLength(1)
+    db.release(child.id, first.id, target)
+    send('normal', 0)
+    send('urgent-2', 0, 'urgent')
+    send('low', 0, 'low')
+    restart()
+    expect(db.confirmInbox(child.id, first.id, start + 3000)).toHaveLength(0)
+    const peer = create('peer', parent)
+    db.send(parent, { target: { agent_id: peer.id }, text: 'peer', images: [], priority: 'urgent' }, start)
+    expect(db.claimDue(peer.id, start)?.events.map(e => e.text)).toEqual(['peer'])
+    send('urgent-3', 0, 'urgent')
+    expect(due()).toBe(start + 5000)
+    expect(db.claimDue(child.id, start + 4999)).toBeNull()
+    const second = db.claimDue(child.id, start + 5000)!
+    expect(second.events.map(e => e.text)).toEqual(['normal', 'urgent-2', 'low', 'urgent-3'])
+    expect(db.confirmInbox(child.id, second.id, start + 5000)).toHaveLength(4)
+    send('urgent-4', 0, 'urgent')
+    expect(db.claim(child.id)?.events.map(e => e.text)).toEqual(['urgent-4'])
 })
 
 test('only proven failure releases a claim, retry re-snapshots and stale ACK cannot clear it', () => {
@@ -205,8 +259,13 @@ test('group claims preserve attachments, idempotency, membership snapshots and r
     const batch = await a.json() as { id: string }
     expect(await b.json()).toEqual(batch)
     expect(batch).toMatchObject({ events: [{ seq: out.event_id, files: msg.files }] })
+    const target = { thread_id: 'thread', turn_id: 'turn' }
+    const pin = 'inbox/pin/' + batch.id
+    expect(await (await call(outsider, pin, target)).json()).toEqual({ ok: false })
+    const pins = await Promise.all([call(child, pin, target), call(child, pin, target)])
+    expect(await Promise.all(pins.map(r => r.json()))).toEqual(expect.arrayContaining([{ ok: true }, { ok: false }]))
     await call(outsider, 'inbox/delivered/' + batch.id)
-    expect(await (await call(child, 'inbox/due')).json()).toEqual(batch)
+    expect(await (await call(child, 'inbox/due')).json()).toEqual({ id: batch.id, target, events: [], uncertain: true, reconcile_only: true })
     await call(child, 'inbox/delivered/' + encodeURIComponent(batch.id))
     expect(await (await call(child, 'inbox/due')).json()).toBeNull()
     expect(await (await call(child, 'inbox')).json()).toBeNull()

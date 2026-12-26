@@ -263,8 +263,16 @@ export class HamletClient {
             method: 'POST', headers: { 'X-Hamlet-Files': '1' }, signal: AbortSignal.timeout(30_000),
         })).json()) as HamletBatch | null
     }
-    async report(id: string, result: 'delivered' | 'uncertain' | 'release') {
-        await this.fetch('inbox/' + result + '/' + encodeURIComponent(id), { method: 'POST', signal: AbortSignal.timeout(15_000) })
+    async pin(id: string, target: NonNullable<HamletBatch['target']>) {
+        const response = await this.fetch('inbox/pin/' + encodeURIComponent(id), {
+            method: 'POST', body: JSON.stringify(target), signal: AbortSignal.timeout(15_000),
+        })
+        return (await response.json() as { ok: boolean }).ok === true
+    }
+    async report(id: string, result: 'delivered' | 'uncertain' | 'release', target?: HamletBatch['target']) {
+        await this.fetch('inbox/' + result + '/' + encodeURIComponent(id), {
+            method: 'POST', body: JSON.stringify(target), signal: AbortSignal.timeout(15_000),
+        })
     }
     async ack(id: string) {
         await this.fetch('ack/' + id, { method: 'POST', signal: AbortSignal.timeout(15_000) })

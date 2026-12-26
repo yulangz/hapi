@@ -30,7 +30,7 @@ export type AgentConfig = z.output<typeof AgentConfig>
 export const AttachmentRef = z.object({ attachment_id: id, caption: z.string().optional() })
 export const ImageRef = AttachmentRef
 export const messagePriority = z.enum(['urgent', 'high', 'normal', 'low']).optional()
-    .describe('Busy recipient defaults: urgent immediately, high after 5 min, normal after 30 min (default), low waits passively. Priority never changes message order.')
+    .describe('For busy recipients, the first urgent push is immediate, with a 5-second gap between urgent pushes. High waits 5 min, normal waits 30 min by default, low waits passively. Priority never changes message order.')
 export const OutgoingMessage = z
     .object({
         priority: messagePriority,
@@ -118,11 +118,15 @@ export const HamletTurn = z.object({
 })
 export type HamletTurn = z.infer<typeof HamletTurn>
 
+export const HamletSteerTarget = z.object({ thread_id: id, turn_id: id })
+export type HamletSteerTarget = z.infer<typeof HamletSteerTarget>
+
 export type HamletBatch = {
     id: string
     /** This claim belongs to the other delivery path. Reconcile the ID only. */
     reconcile_only?: true
     uncertain?: true
+    target?: HamletSteerTarget
     events: {
         seq: number
         sender: string

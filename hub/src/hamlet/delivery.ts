@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import type { OutgoingMessage } from '@hamlet/protocol/hamlet'
+import type { HamletSteerTarget, OutgoingMessage } from '@hamlet/protocol/hamlet'
 import type { z } from 'zod'
 
 type Priority = NonNullable<z.output<typeof OutgoingMessage>['priority']>
@@ -26,17 +26,17 @@ export function deliveryPolicy(env: NodeJS.ProcessEnv = process.env) {
 export const deliverySchema = `
 CREATE TABLE IF NOT EXISTS hamlet_message_queue (
     agent TEXT NOT NULL, event INTEGER NOT NULL, priority TEXT NOT NULL DEFAULT 'normal',
-    state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY(agent,event),
+    state TEXT NOT NULL DEFAULT 'pending', target_thread TEXT, target_turn TEXT, PRIMARY KEY(agent,event),
     FOREIGN KEY(agent,event) REFERENCES hamlet_inbox(agent,event) ON UPDATE CASCADE ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS hamlet_message_cooldowns (
-    agent TEXT PRIMARY KEY REFERENCES hamlet_agents ON DELETE CASCADE, pushed_at INTEGER NOT NULL
+    agent TEXT PRIMARY KEY REFERENCES hamlet_agents ON DELETE CASCADE, pushed_at INTEGER NOT NULL, urgent_at INTEGER
 );
 INSERT OR IGNORE INTO hamlet_message_queue(agent,event)
     SELECT i.agent,i.event FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event WHERE e.kind='message';
 `
 
-type Pending = { agent: string; priority: Priority; created_at: number; pushed_at: number | null }
+type Pending = { agent: string; priority: Priority; created_at: number; pushed_at: number | null; urgent_at: number | null }
 
 export class MessageDeliveries {
     constructor(private readonly db: Database, private readonly policy = deliveryPolicy()) {}
@@ -49,7 +49,7 @@ export class MessageDeliveries {
         const next = new Map<string, number>()
         if (!this.policy.enabled) return next
         const pending = this.db.query<Pending, [string | null]>(`
-            SELECT q.agent,q.priority,e.created_at,c.pushed_at
+            SELECT q.agent,q.priority,e.created_at,c.pushed_at,c.urgent_at
             FROM hamlet_message_queue q JOIN hamlet_events e ON e.seq=q.event
             LEFT JOIN hamlet_message_cooldowns c ON c.agent=q.agent
             WHERE q.state!='consumed' AND q.priority!='low' AND (?1 IS NULL OR q.agent=?1)
@@ -58,6 +58,8 @@ export class MessageDeliveries {
         for (const row of pending) {
             const seconds = row.priority === 'urgent' ? 0 : row.priority === 'high' ? this.policy.high : this.policy.normal
             let due = row.created_at + seconds * 1000
+            // Bound repeated sampling cancellations, independently of normal cooldown.
+            if (row.urgent_at !== null && row.priority === 'urgent') due = Math.max(due, row.urgent_at + 5000)
             if (row.pushed_at !== null && row.priority === 'normal') {
                 due = Math.max(due, row.pushed_at + this.policy.cooldown * 1000)
             }
@@ -71,17 +73,36 @@ export class MessageDeliveries {
             WHERE agent=?1 AND state!='consumed' AND event IN
             (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`, [agent, batch])
         if (!changes || !batch.startsWith('hamlet:due:')) return false
-        this.db.run(`INSERT INTO hamlet_message_cooldowns(agent,pushed_at) VALUES(?,?)
-            ON CONFLICT(agent) DO UPDATE SET pushed_at=excluded.pushed_at`, [agent, now])
+        this.db.run(`INSERT INTO hamlet_message_cooldowns(agent,pushed_at,urgent_at)
+            VALUES(?1,?2,CASE WHEN EXISTS (
+                SELECT 1 FROM hamlet_message_queue q JOIN hamlet_inbox i USING(agent,event)
+                WHERE q.agent=?1 AND i.batch=?3 AND q.priority='urgent'
+            ) THEN ?2 END)
+            ON CONFLICT(agent) DO UPDATE SET pushed_at=excluded.pushed_at,
+                urgent_at=COALESCE(excluded.urgent_at,urgent_at)`, [agent, now, batch])
         return true
     }
 
-    isUncertain(agent: string, batch: string) {
-        return Boolean(this.db.query(`SELECT 1 FROM hamlet_inbox i JOIN hamlet_message_queue q USING(agent,event)
-            WHERE i.agent=? AND i.batch=? AND q.state='uncertain' LIMIT 1`).get(agent, batch))
+    // Before the native request, elect one submitter and pin its destination.
+    // Even a lost response or replacement Runner must reconcile that exact turn.
+    pin(agent: string, batch: string, target: HamletSteerTarget) {
+        if (!batch.startsWith('hamlet:due:')) return false
+        return this.db.run(`UPDATE hamlet_message_queue SET state='uncertain',target_thread=?3,target_turn=?4
+            WHERE agent=?1 AND state='pending' AND event IN
+            (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`,
+            [agent, batch, target.thread_id, target.turn_id]).changes > 0
+    }
+
+    unresolved(agent: string, batch: string) {
+        return this.db.query<{ thread_id: string | null; turn_id: string | null }, [string, string]>(
+            `SELECT q.target_thread AS thread_id,q.target_turn AS turn_id
+            FROM hamlet_inbox i JOIN hamlet_message_queue q USING(agent,event)
+            WHERE i.agent=? AND i.batch=? AND q.state='uncertain' LIMIT 1`).get(agent, batch)
     }
 
     uncertain(agent: string, batch: string) {
+        // A due batch can only enter this state together with its target, via pin().
+        if (batch.startsWith('hamlet:due:')) return
         this.db.run(`UPDATE hamlet_message_queue SET state='uncertain' WHERE agent=?1 AND state='pending'
             AND event IN (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`, [agent, batch])
     }

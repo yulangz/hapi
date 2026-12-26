@@ -117,6 +117,36 @@ describe('shared native queue', () => {
         rpc.mockResolvedValueOnce({ data: [{ id: 'native', input, clientUserMessageId: 'local' }], nextCursor: null }).mockResolvedValueOnce({ deleted: false });
         expect(await queue.cancel('local')).toBe('indeterminate');
     });
+    it('persists a submitted deadline steer across restart and waits for native input', async () => {
+        const { queue, client, dir, rpc, consumed, uncertain } = await fixture();
+        const id = 'hamlet:due:durable';
+        rpc.mockImplementationOnce(async () => {
+            const before = new SharedCodexQueue(client, 'thread', join(dir, 'ledger.json'), consumed, uncertain);
+            await before.load();
+            expect(before.steerTurn(id)).toBe('turn');
+            expect(before.state(id)).toBe('unknown');
+            return {};
+        });
+        expect(await queue.steer(id, 'turn', input)).toEqual({ steered: true });
+        const after = new SharedCodexQueue(client, 'thread', join(dir, 'ledger.json'), consumed, uncertain);
+        await after.load();
+        expect(after.steerTurn(id)).toBe('turn');
+        expect(after.state(id)).toBe('submitted');
+        expect(consumed).not.toHaveBeenCalled();
+        await after.committed(id);
+        expect(after.state(id)).toBe('consumed');
+        expect(consumed).toHaveBeenCalledWith([id]);
+    });
+
+    it('keeps native evidence received before a delayed steer response', async () => {
+        const { queue, rpc, consumed } = await fixture();
+        const id = 'hamlet:due:race';
+        rpc.mockImplementationOnce(async () => { await queue.committed(id); return {}; });
+        await queue.steer(id, 'turn', input);
+        expect(queue.state(id)).toBe('consumed');
+        expect(consumed).toHaveBeenCalledOnce();
+    });
+
     it('pins steer to one turn and restores only on explicit rejection', async () => {
         const { queue, rpc } = await fixture();
         const queued = { id: 'native', input, clientUserMessageId: 'local' };

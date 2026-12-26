@@ -144,10 +144,17 @@ describe('Hamlet deadline delivery', () => {
         kind: 'message', seq: 1 + index, sender: 'peer', text, images: [], group_id: null, created_at: 10, due_at: null,
     })) };
 
+    const target = { thread_id: 'thread', turn_id: 'busy' };
+    const pinned: HamletBatch = { id: batch.id, events: [], uncertain: true, reconcile_only: true, target };
+    const received = { type: 'userMessage', id: 'input', clientId: batch.id, content: [{ type: 'text', text: 'ABCD' }] };
     async function busy() {
         vi.stubEnv('HAMLET_AGENT_ID', 'sid');
         vi.stubEnv('HAMLET_TOKEN', 'fixture');
         const pull = vi.spyOn(HamletClient.prototype, 'batch').mockResolvedValue(batch);
+        const pin = vi.spyOn(HamletClient.prototype, 'pin').mockImplementation(async (id, turn) => {
+            pull.mockResolvedValue({ ...pinned, id, target: turn });
+            return true;
+        });
         const report = vi.spyOn(HamletClient.prototype, 'report').mockResolvedValue();
         const ack = vi.spyOn(HamletClient.prototype, 'ack').mockResolvedValue();
         const f = await fixture();
@@ -157,7 +164,7 @@ describe('Hamlet deadline delivery', () => {
         await new Promise(resolve => setImmediate(resolve));
         const requests = vi.spyOn(f.root.client, 'request');
         const wake = () => f.rpc.get(RPC_METHODS.HamletInboxDue)!({});
-        return { ...f, requests, pull, report, ack, wake };
+        return { ...f, requests, pull, pin, report, ack, wake };
     }
 
     it('serializes concurrent nudges, retries a lost Hub receipt and never interrupts or queues the snapshot', async () => {
@@ -165,6 +172,10 @@ describe('Hamlet deadline delivery', () => {
         f.report.mockRejectedValueOnce(new Error('lost ACK'));
         await Promise.all([f.wake(), f.wake()]);
         expect(f.pull.mock.calls).toEqual([[true]]);
+        expect(f.pin.mock.calls).toEqual([[batch.id, target]]);
+        expect(f.report).not.toHaveBeenCalled();
+        f.native.notify('item/started', { threadId: 'thread', turnId: 'busy', item: received });
+        await vi.waitFor(() => expect(f.report).toHaveBeenCalledOnce());
         await f.wake();
         expect(f.report.mock.calls).toEqual([[batch.id, 'delivered'], [batch.id, 'delivered']]);
         const input = await new HamletClient('test').input(batch, 'sid');
@@ -192,10 +203,10 @@ describe('Hamlet deadline delivery', () => {
         f.report.mockRejectedValueOnce(new Error('disconnected'));
         await f.wake();
         await f.wake();
-        expect(f.report.mock.calls).toEqual([[batch.id, 'release'], [batch.id, 'release']]);
+        expect(f.report.mock.calls).toEqual([[batch.id, 'release', target], [batch.id, 'release', target]]);
         f.pull.mockResolvedValueOnce({ ...batch, id: 'hamlet:due:retry' });
         await f.wake();
-        expect(f.report).toHaveBeenLastCalledWith('hamlet:due:retry', 'delivered');
+        expect(f.report).toHaveBeenCalledTimes(2);
         expect(f.requests.mock.calls.filter(([name]) => name === 'turn/steer')).toHaveLength(2);
     });
 
@@ -204,7 +215,7 @@ describe('Hamlet deadline delivery', () => {
         f.requests.mockRejectedValueOnce(Object.assign(new Error('lost response'), { name: 'Indeterminate' }));
         await f.wake();
         await f.wake();
-        expect(f.report.mock.calls).toEqual([[batch.id, 'uncertain'], [batch.id, 'uncertain']]);
+        expect(f.report).not.toHaveBeenCalled();
         f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
         await f.wake();
         expect(f.requests.mock.calls.filter(([method]) => method === 'turn/steer')).toHaveLength(1);
@@ -224,10 +235,72 @@ describe('Hamlet deadline delivery', () => {
         f.native.thread.turns = [{ id: 'busy', status: 'inProgress', items: [{
             type: 'userMessage', id: 'native', clientUserMessageId: batch.id, content: [{ type: 'text', text: 'A' }],
         }] }];
-        f.pull.mockResolvedValue({ id: batch.id, reconcile_only: true, uncertain: true, events: [] });
+        f.pull.mockResolvedValue(pinned);
         await f.wake();
         expect(f.requests.mock.calls.filter(([method]) => method === 'turn/steer')).toHaveLength(1);
         expect(f.report).toHaveBeenCalledWith(batch.id, 'delivered');
+    });
+
+    it('does not submit if another Runner pinned the same claim first', async () => {
+        const f = await busy();
+        f.pin.mockResolvedValueOnce(false);
+        await f.wake();
+        expect(f.requests).not.toHaveBeenCalled();
+        expect(f.report).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('rechecks incomplete history, releasing only a finished unconsumed turn (lost response %s)', async lost => {
+        const f = await busy();
+        if (lost) f.requests.mockRejectedValueOnce(Object.assign(new Error('lost'), { name: 'Indeterminate' }));
+        await f.wake();
+        f.native.thread.turns = [{ id: 'busy', status: 'inProgress', items: [] }];
+        await f.wake();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'next' } });
+        const finished = { id: 'busy', status: 'interrupted', items: [] };
+        f.native.thread.turns = [Object.assign({ ...finished }, { itemsView: 'summary' })];
+        await f.wake();
+        f.native.thread.turns = [{ ...finished, items: [{ type: 'userMessage', id: 'missing-client-id' }] }];
+        await f.wake();
+        f.native.thread.turns = [];
+        await f.wake();
+        f.native.thread.turns = [finished];
+        f.native.thread.historyMode = 'paginated';
+        f.requests.mockRejectedValueOnce(new Error('unavailable'));
+        await f.wake();
+        expect(f.report).not.toHaveBeenCalled();
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'release', target]]);
+        expect(f.requests.mock.calls.filter(([name]) => name === 'turn/steer')).toHaveLength(1);
+    });
+
+    it('repairs a missed turn completion before acting on terminal history', async () => {
+        const f = await busy();
+        await f.wake();
+        f.native.thread.turns = [{ id: 'busy', status: 'interrupted', items: [] }];
+        Object.assign(f.native.thread, { status: { type: 'active' } });
+        await f.wake();
+        expect(f.report).not.toHaveBeenCalled();
+        Object.assign(f.native.thread, { status: { type: 'idle' } });
+        await f.wake();
+        expect(f.report).not.toHaveBeenCalled();
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'release', target]]);
+        expect(f.pull).toHaveBeenLastCalledWith(false);
+    });
+
+    it('recovers a lost pin response without a local ledger, accepting late positive history', async () => {
+        const f = await busy();
+        f.pin.mockRejectedValueOnce(new Error('lost'));
+        await f.wake();
+        f.pull.mockResolvedValue(pinned);
+        f.native.thread.historyMode = 'paginated';
+        f.native.thread.turns = [{ id: 'busy', status: 'inProgress', items: [] }];
+        await f.wake();
+        expect(f.report).not.toHaveBeenCalled();
+        f.native.thread.turns[0].items.push(received);
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'delivered']]);
+        expect(f.requests.mock.calls.some(([name]) => name === 'turn/steer')).toBe(false);
     });
 
     it('never turns a prior natural claim into a steer or replays an uncertain Hub claim without a local ledger', async () => {

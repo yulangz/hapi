@@ -74,7 +74,6 @@ export class SharedCodexRoot {
     private reporting = false;
     private nextReport = 0;
     private nextIdlePoll = 0;
-    private inspectedClaim?: string;
     private enabledInbox = false;
     private interrupted = false;
     private yieldingTurn?: string;
@@ -314,6 +313,45 @@ export class SharedCodexRoot {
             logger.debug('[Hamlet] Receipt pending', error);
         } finally { this.reporting = false; }
     }
+    private async reconcileSteer(id: string, target: NonNullable<HamletBatch['target']>): Promise<void> {
+        if (target.thread_id !== this.threadId) return;
+        const pinned = this.queue.steerTurn(id);
+        if (pinned && pinned !== target.turn_id) return;
+        if (this.queue.state(id) === 'rejected') {
+            await this.hamlet!.report(id, 'release', target);
+            return;
+        }
+        // Never reuse a refresh started before submission. A terminal turn
+        // cannot accept a late request with this expectedTurnId.
+        const thread = await this.readThread(target.thread_id, target.turn_id);
+        if (thread.id !== target.thread_id || !Array.isArray(thread.turns)) return;
+        const matching = thread.turns.map(record).filter(turn => turn.id === target.turn_id);
+        if (matching.length !== 1 || !Array.isArray(matching[0].items)) return;
+        const turn = matching[0];
+        const items = matching[0].items.map(record);
+        const inputs = items.filter(item => item.type === 'userMessage');
+        const clientId = (item: Record<string, unknown>) => string(item.clientId ?? item.clientUserMessageId);
+        // Let notifications already received over this connection win a race
+        // with history, including the event that arrived before the RPC reply.
+        await this.notifications;
+        if (this.closed || this.stopping || this.reconnecting || !this.client.isInitialized()) return;
+        if (this.queue.state(id) === 'consumed' || inputs.some(item => clientId(item) === id)) {
+            if (this.queue.state(id) !== 'consumed') await this.queue.committed(id);
+            await this.hamlet!.report(id, 'delivered');
+            return;
+        }
+        if (!['interrupted', 'completed', 'failed'].includes(string(turn.status) ?? '') ||
+            (turn.itemsView !== undefined && turn.itemsView !== 'full') ||
+            items.some(item => !string(item.type)) || inputs.some(item => !clientId(item))) return;
+        if (this.currentTurn === target.turn_id) {
+            // A dropped turn/completed notification can leave local state stale.
+            // Refresh it, then require another fresh check before releasing.
+            if (record(thread.status).type === 'idle') await this.refresh();
+            return;
+        }
+        await this.hamlet!.report(id, 'release', target);
+    }
+
     private async pollInbox(due = false): Promise<void> {
         const hub = this.hamlet;
         const turn = this.currentTurn;
@@ -332,21 +370,20 @@ export class SharedCodexRoot {
                 else await hub.ack(id);
                 return;
             }
-            if (state === 'unknown' || batch.uncertain) {
-                // Only a later native item/history can resolve a lost response.
-                // An empty queue is not proof that steer or queue/add failed.
+            if (forced && batch.target) {
+                this.nextIdlePoll = Date.now() + 2000;
+                await this.reconcileSteer(id, batch.target);
+                return;
+            }
+            if (state === 'unknown' || state === 'submitted' || batch.uncertain) {
+                // Unpinned native queue submissions cannot be disproved by a
+                // missing history item. Retry positive reconciliation periodically.
                 this.nextIdlePoll = Date.now() + 30_000;
                 if (!batch.uncertain) await hub.report(id, 'uncertain');
-                // Recover a dropped native notification even if the socket
-                // stays up. Read history once per claim, then rely on live
-                // input events and the normal reconnect reconciliation.
-                if (this.inspectedClaim !== id) {
-                    await this.refresh();
-                    this.inspectedClaim = id;
-                    if (this.queue.state(id) === 'consumed') {
-                        this.nextIdlePoll = 0;
-                        await hub.report(id, 'delivered');
-                    }
+                await this.refresh();
+                if (this.queue.state(id) === 'consumed') {
+                    this.nextIdlePoll = 0;
+                    await hub.report(id, 'delivered');
                 }
                 return;
             }
@@ -376,11 +413,15 @@ export class SharedCodexRoot {
             }
             // Pinned native steer only. The parent control RPC also supports
             // interrupt; the inbox must never enter that branch.
+            const target = { thread_id: this.threadId, turn_id: turn };
+            if (!await hub.pin(id, target)) return;
+            if (!available() || turn !== this.currentTurn || this.yieldingTurn === turn) {
+                await hub.report(id, 'release', target);
+                return;
+            }
             const result = await this.queue.steer(id, turn, input);
-            if (result.steered || this.queue.state(id) === 'consumed') {
-                await hub.report(id, 'delivered');
-            } else {
-                await hub.report(id, result.indeterminate ? 'uncertain' : 'release');
+            if (!result.steered && !result.indeterminate && this.queue.state(id) !== 'consumed') {
+                await hub.report(id, 'release', target);
             }
         } catch (error) {
             this.nextIdlePoll = Date.now() + 2000;
@@ -447,10 +488,10 @@ export class SharedCodexRoot {
         if (method === 'thread/queue/changed') await this.queue.reconcile();
         await this.projection.notification(method, params, modelAtReceipt); this.alive();
     }
-    async readThread(threadId = this.threadId): Promise<Record<string, unknown>> {
+    async readThread(threadId = this.threadId, target?: string): Promise<Record<string, unknown>> {
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
         if (thread.historyMode === 'paginated' || thread.historyMode === 'legacy') {
-            thread.turns = await readPagedTurns(this.client, threadId);
+            thread.turns = await readPagedTurns(this.client, threadId, target);
         } else thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
         return thread;
     }

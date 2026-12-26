@@ -51,6 +51,27 @@ describe('paged native history', () => {
         expect(request).toHaveBeenCalledWith('thread/items/list', { threadId: 'root', turnId: 't1', cursor: 'next-item', limit: 20, sortDirection: 'asc' });
     });
 
+    it('reads every item page for the pinned turn and skips unrelated turns', async () => {
+        const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'next' }], nextCursor: 'target' })
+            .mockResolvedValueOnce({ data: [{ id: 'busy', status: 'completed', itemsView: 'summary' }] })
+            .mockResolvedValueOnce({ data: [], nextCursor: 'later' })
+            .mockResolvedValueOnce({ data: [{ turnId: 'busy', item: { type: 'userMessage', clientId: 'batch' } }] });
+        expect(await readPagedTurns({ request }, 'thread', 'busy')).toEqual([{
+            id: 'busy', status: 'completed', itemsView: 'full', items: [{ type: 'userMessage', clientId: 'batch' }]
+        }]);
+        expect(request).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([
+        { data: [], nextCursor: 4 },
+        { data: [], nextCursor: 'repeat' },
+        { data: [{ turnId: 'other', item: { type: 'userMessage' } }] }
+    ])('rejects ambiguous pinned history (%j)', async badPage => {
+        const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'busy' }] })
+            .mockResolvedValueOnce({ data: [], nextCursor: 'repeat' }).mockResolvedValueOnce(badPage);
+        await expect(readPagedTurns({ request }, 'thread', 'busy')).rejects.toThrow();
+    });
+
     it('handles an empty thread', async () => {
         expect(await readPagedTurns({ request: vi.fn().mockResolvedValue({ data: [] }) }, 'empty')).toEqual([]);
     });

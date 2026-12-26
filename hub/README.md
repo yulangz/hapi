@@ -21,7 +21,7 @@ See `src/configuration.ts` for all options.
 
 ### Agent message deadlines
 
-The Hub enables in-turn delivery by default. Set `HAMLET_MESSAGE_TIMEOUT_ENABLED=false` to keep next-turn delivery only. The defaults for `HAMLET_MESSAGE_MAX_WAIT_SECONDS`, `HAMLET_MESSAGE_HIGH_WAIT_SECONDS` and `HAMLET_MESSAGE_COOLDOWN_SECONDS` are 1800, 300 and 900. See [message scheduling and recovery](../docs/hamlet-design.md#忙碌时的最大等待时间).
+The Hub enables in-turn delivery by default. The first urgent message triggers an immediate attempt. Subsequent urgent pushes to the same recipient are spaced at least five seconds apart to let model sampling progress. Set `HAMLET_MESSAGE_TIMEOUT_ENABLED=false` to keep next-turn delivery only. The defaults for `HAMLET_MESSAGE_MAX_WAIT_SECONDS`, `HAMLET_MESSAGE_HIGH_WAIT_SECONDS` and `HAMLET_MESSAGE_COOLDOWN_SECONDS` are 1800, 300 and 900. See [message scheduling and recovery](../docs/hamlet-design.md#忙碌时的最大等待时间).
 
 ### Optional (Telegram)
 
