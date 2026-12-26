@@ -9,7 +9,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { configuration } from '@/configuration'
 import { runtimePath } from '@/projectPath'
 import type { ApiSessionClient } from '@/api/apiSession'
-import { hamletToolDescriptions, hasMessageContent, hamletTools, steerInput, type HamletBatch } from '@hamlet/protocol/hamlet'
+import { hamletToolDescriptions, hasMessageContent, hamletTools, messageTiming, steerInput, type HamletBatch } from '@hamlet/protocol/hamlet'
 import {
     detectImageMimeType,
     detectDisplayMediaMimeType,
@@ -94,6 +94,7 @@ export const managedTools = {
     wait_message: z.object({}),
     agent_steer: steerInput.extend({ images: z.array(attachment).default([]) }).refine(hasMessageContent, 'Provide text or images'),
     message_to: z.object({
+        ...messageTiming,
         target: z.union([z.object({ agent_id: z.string() }), z.object({ group_id: z.string() })]),
         text: z.string().optional(),
         images: z.array(attachment).optional(),
@@ -144,6 +145,7 @@ export function eventHeader(e: HamletBatch['events'][number], steer: boolean, ti
         const kind = e.kind === 'initial' ? '首轮任务' : steer ? '紧急纠正（追加到你正在进行的回合）' : '消息'
         fields.push(
             '类型：' + kind,
+            e.kind === 'message' && !steer && 'event_id：' + e.seq,
             e.sender_name && '发送者：' + e.sender_name,
             e.relation && '关系：' + relationLabel[e.relation],
             '发送者 agent_id：' + e.sender,
@@ -254,14 +256,19 @@ export class HamletClient {
             clearTimeout(timer)
         }
     }
-    async batch() {
+    async batch(busy = false) {
         // The Hub holds the unacknowledged batch. Skip heartbeat polls during
         // backoff without sleeping inside the Runner's heartbeat.
         if (this.fileRetry && Date.now() < this.fileRetry.nextRetryAt) return null
-        return (await (await this.fetch('inbox', { method: 'POST', headers: { 'X-Hamlet-Files': '1' } })).json()) as HamletBatch | null
+        return (await (await this.fetch(busy ? 'inbox/due' : 'inbox', {
+            method: 'POST', headers: { 'X-Hamlet-Files': '1' }, signal: AbortSignal.timeout(30_000),
+        })).json()) as HamletBatch | null
+    }
+    async report(id: string, result: 'delivered' | 'uncertain' | 'release') {
+        await this.fetch('inbox/' + result + '/' + encodeURIComponent(id), { method: 'POST', signal: AbortSignal.timeout(15_000) })
     }
     async ack(id: string) {
-        await this.fetch('ack/' + id, { method: 'POST' })
+        await this.fetch('ack/' + id, { method: 'POST', signal: AbortSignal.timeout(15_000) })
     }
     async input(batch: HamletBatch, agent: string) {
         const parts: { type: string; text?: string; path?: string }[] = []

@@ -5,6 +5,8 @@ import type { AgentState, Metadata } from '@/api/types';
 import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import { SharedCodexRoot, type RootHost } from './root';
 import { codexPlanProposalId } from './plan';
+import { HamletClient } from '@/hamlet/client';
+import type { HamletBatch } from '@hamlet/protocol/hamlet';
 import { RPC_METHODS } from '@hamlet/protocol/rpcMethods';
 
 type NativeTurn = { id: string; status: string; items: unknown[] };
@@ -31,6 +33,11 @@ vi.mock('../codexAppServerClient', () => ({
             if (method === 'thread/list') return { data: [] };
             if (method === 'turn/interrupt' || method === 'turn/steer' || method === 'thread/queue/start') return {};
             if (method === 'thread/queue/list') return { data: this.queue };
+            if (method === 'thread/queue/delete') {
+                const index = this.queue.findIndex(entry => entry.id === params.queuedSubmissionId);
+                if (index >= 0) this.queue.splice(index, 1);
+                return { deleted: index >= 0 };
+            }
             if (method === 'thread/settings/update') {
                 this.settings = { ...this.settings, ...params };
                 this.notify?.('thread/settings/updated', { threadId: 'thread', threadSettings: this.settings });
@@ -44,7 +51,7 @@ vi.mock('../codexAppServerClient', () => ({
             throw new Error(`Unexpected request: ${method}`);
         }
     },
-    isIndeterminateError: () => false
+    isIndeterminateError: (e: unknown) => e instanceof Error && e.name === 'Indeterminate'
 }));
 vi.mock('../utils/buildHamletMcpBridge', () => ({ buildHamletMcpBridge: async () => ({
     mcpServers: {}, server: { stop() {} }
@@ -128,6 +135,141 @@ describe('parent control of a Hamlet turn', () => {
             expect(await control({ turn_id: 'one' })).toEqual({ status: 'interrupt_requested' });
             expect(requests).toHaveBeenCalledWith('turn/interrupt', { threadId: 'thread', turnId: 'one' });
         } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
+    });
+});
+
+describe('Hamlet deadline delivery', () => {
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+    const batch: HamletBatch = { id: 'hamlet:due:snapshot', events: ['A', 'B', 'C', 'D'].map((text, index) => ({
+        kind: 'message', seq: 1 + index, sender: 'peer', text, images: [], group_id: null, created_at: 10, due_at: null,
+    })) };
+
+    async function busy() {
+        vi.stubEnv('HAMLET_AGENT_ID', 'sid');
+        vi.stubEnv('HAMLET_TOKEN', 'fixture');
+        const pull = vi.spyOn(HamletClient.prototype, 'batch').mockResolvedValue(batch);
+        const report = vi.spyOn(HamletClient.prototype, 'report').mockResolvedValue();
+        const ack = vi.spyOn(HamletClient.prototype, 'ack').mockResolvedValue();
+        const f = await fixture();
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'busy' } });
+        await f.root.activate();
+        // Activation starts a background child-history read.
+        await new Promise(resolve => setImmediate(resolve));
+        const requests = vi.spyOn(f.root.client, 'request');
+        const wake = () => f.rpc.get(RPC_METHODS.HamletInboxDue)!({});
+        return { ...f, requests, pull, report, ack, wake };
+    }
+
+    it('serializes concurrent nudges, retries a lost Hub receipt and never interrupts or queues the snapshot', async () => {
+        const f = await busy();
+        f.report.mockRejectedValueOnce(new Error('lost ACK'));
+        await Promise.all([f.wake(), f.wake()]);
+        expect(f.pull.mock.calls).toEqual([[true]]);
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'delivered'], [batch.id, 'delivered']]);
+        const input = await new HamletClient('test').input(batch, 'sid');
+        expect(input[0].text).toContain('类型：消息 · event_id：1');
+        expect(f.requests.mock.calls).toEqual([['turn/steer', {
+            threadId: 'thread', expectedTurnId: 'busy', clientUserMessageId: batch.id, input,
+        }]]);
+    });
+
+    it('checks the pinned turn again after preparing attachments', async () => {
+        const f = await busy();
+        vi.spyOn(HamletClient.prototype, 'input').mockImplementationOnce(async () => {
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'next' } });
+            return [{ type: 'text', text: 'A' }];
+        });
+        await f.wake();
+        expect(f.report).toHaveBeenCalledWith(batch.id, 'release');
+        expect(f.requests.mock.calls.some(([method]) => method.startsWith('turn/'))).toBe(false);
+    });
+
+    it('retries a failed release after explicit rejection, then allows a fresh snapshot', async () => {
+        const f = await busy();
+        f.requests.mockRejectedValueOnce(new Error('turn mismatch'));
+        f.report.mockRejectedValueOnce(new Error('disconnected'));
+        await f.wake();
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'release'], [batch.id, 'release']]);
+        f.pull.mockResolvedValueOnce({ ...batch, id: 'hamlet:due:retry' });
+        await f.wake();
+        expect(f.report).toHaveBeenLastCalledWith('hamlet:due:retry', 'delivered');
+        expect(f.requests.mock.calls.filter(([name]) => name === 'turn/steer')).toHaveLength(2);
+    });
+
+    it('waits for native evidence after an unknown result even across the next idle poll', async () => {
+        const f = await busy();
+        f.requests.mockRejectedValueOnce(Object.assign(new Error('lost response'), { name: 'Indeterminate' }));
+        await f.wake();
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([[batch.id, 'uncertain'], [batch.id, 'uncertain']]);
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
+        await f.wake();
+        expect(f.requests.mock.calls.filter(([method]) => method === 'turn/steer')).toHaveLength(1);
+        expect(f.requests.mock.calls.some(([method]) => method === 'thread/queue/add')).toBe(false);
+        f.native.thread.turns = [{ id: 'busy', status: 'completed', items: [{
+            type: 'userMessage', id: 'native', clientUserMessageId: batch.id, content: [{ type: 'text', text: 'A' }],
+        }] }];
+        await f.root.refresh();
+        expect(f.report).toHaveBeenCalledWith(batch.id, 'delivered');
+        expect(f.ack).not.toHaveBeenCalled();
+    });
+
+    it('actively reconciles a dropped native event from history without replay', async () => {
+        const f = await busy();
+        f.requests.mockRejectedValueOnce(Object.assign(new Error('lost response'), { name: 'Indeterminate' }));
+        await f.wake();
+        f.native.thread.turns = [{ id: 'busy', status: 'inProgress', items: [{
+            type: 'userMessage', id: 'native', clientUserMessageId: batch.id, content: [{ type: 'text', text: 'A' }],
+        }] }];
+        f.pull.mockResolvedValue({ id: batch.id, reconcile_only: true, uncertain: true, events: [] });
+        await f.wake();
+        expect(f.requests.mock.calls.filter(([method]) => method === 'turn/steer')).toHaveLength(1);
+        expect(f.report).toHaveBeenCalledWith(batch.id, 'delivered');
+    });
+
+    it('never turns a prior natural claim into a steer or replays an uncertain Hub claim without a local ledger', async () => {
+        const f = await busy();
+        f.pull.mockResolvedValueOnce({ id: 'hamlet:idle', reconcile_only: true, events: [] })
+            .mockResolvedValueOnce({ id: batch.id, reconcile_only: true, uncertain: true, events: [] });
+        await f.wake();
+        await f.wake();
+        expect(f.report.mock.calls).toEqual([['hamlet:idle', 'release']]);
+        expect(f.requests.mock.calls.some(([method]) => method === 'turn/steer' || method === 'thread/queue/add')).toBe(false);
+    });
+
+    it('withdraws only a proven pending Hamlet batch when user input wins the turn race', async () => {
+        const f = await busy();
+        const natural = { ...batch, id: 'hamlet:natural' };
+        f.pull.mockResolvedValue(natural);
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        const user = { id: 'user', clientUserMessageId: 'user-message', input: [{ type: 'text', text: 'user' }] };
+        f.native.queue.push(user);
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'next' } });
+        f.pull.mockResolvedValue({ id: natural.id, reconcile_only: true, events: [] });
+        await f.wake();
+        expect(f.native.queue).toEqual([user]);
+        expect(f.report.mock.calls).toEqual([[natural.id, 'release']]);
+        expect(f.requests.mock.calls.some(([method]) => method.startsWith('turn/'))).toBe(false);
+    });
+
+    it('reports a natural batch at native input acceptance, reserving final ACK for idle', async () => {
+        const f = await busy();
+        const natural = { ...batch, id: 'hamlet:natural' };
+        f.pull.mockResolvedValue(natural);
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'next' } });
+        f.native.notify('item/started', { threadId: 'thread', turnId: 'next', item: {
+            type: 'userMessage', id: 'native', clientUserMessageId: natural.id, content: [{ type: 'text', text: 'A' }],
+        } });
+        await vi.waitFor(() => expect(f.report).toHaveBeenCalledWith(natural.id, 'delivered'));
+        expect(f.ack).not.toHaveBeenCalled();
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'next', status: 'completed' } });
+        await vi.waitFor(() => expect(f.ack).toHaveBeenCalledWith(natural.id));
     });
 });
 

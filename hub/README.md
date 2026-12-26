@@ -19,6 +19,10 @@ See `src/configuration.ts` for all options.
 
 - `CLI_API_TOKEN` - Base shared secret used by CLI, web login and native pairing. Clients append `:<namespace>` for isolation. Auto-generated on first run if not set.
 
+### Agent message deadlines
+
+The Hub enables in-turn delivery by default. Set `HAMLET_MESSAGE_TIMEOUT_ENABLED=false` to keep next-turn delivery only. The defaults for `HAMLET_MESSAGE_MAX_WAIT_SECONDS`, `HAMLET_MESSAGE_HIGH_WAIT_SECONDS` and `HAMLET_MESSAGE_COOLDOWN_SECONDS` are 1800, 300 and 900. See [message scheduling and receipts](../docs/hamlet-design.md#忙碌时的最大等待时间).
+
 ### Optional (Telegram)
 
 - `TELEGRAM_BOT_TOKEN` - Token from @BotFather.

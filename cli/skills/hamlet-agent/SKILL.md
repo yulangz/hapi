@@ -12,7 +12,7 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 在普通 Codex 会话之上，Hamlet 提供这些能力：
 
 - **子 Agent**：在任意在线机器上创建子 Agent，查看它们的状态，紧急时纠正，用完删除。
-- **消息**：父子之间、同群成员之间可以收发文字、图片和文件。对方忙时消息会排队，等它下一轮开始时和其他积压消息一起送达。
+- **消息**：父子之间、同群成员之间可以收发文字、图片和文件。对方忙时先排队，达到等待上限会把积压的 Agent 消息按发送顺序一起追加到当前回合。
 - **群**：父 Agent 可以把自己的子 Agent（不论在哪台机器）拉进一个群，让它们直接协作。
 - **Timer**：定时唤醒自己，可以一次性，也可以周期重复。
 - **用户通知**：主 Agent 可以提醒用户回到会话查看消息。
@@ -21,8 +21,8 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 
 ## 回合怎么运作
 
-- 每条输入开启一个回合。Hamlet 投递的输入开头有一个方括号来源头，每个字段都带标签，例如：
-  `[Hamlet · 类型：消息 · 发送者：研究员A · 关系：你的直属子节点 · 发送者 agent_id：… · 时间：2026-11-25 09:00:00（America/Phoenix，UTC-07:00）]`
+- 输入可以开启回合，也可能在回合进行中追加。Hamlet 投递的输入开头有一个方括号来源头，每个字段都带标签，例如：
+  `[Hamlet · 类型：消息 · event_id：42 · 发送者：研究员A · 关系：你的直属子节点 · 发送者 agent_id：… · 时间：2026-11-25 09:00:00（America/Phoenix，UTC-07:00）]`
   - 类型有：首轮任务（创建你时父节点交给你的任务）、消息、紧急纠正（父节点追加到你当前回合的内容）、提醒（你自己设的 timer）、doorbell 事件，以及只有主 Agent 会收到的整理笔记提醒。
   - 群消息还会带"群"字段；提醒带 timer_id 和计划时间；doorbell 事件带 doorbell 名字和 doorbell_id。
   - 普通文件用 `message_to` 的 `files` 数组发送，例如 `[{"path":"output/report.csv","caption":"实验结果"}]`。相对路径基于发送方工作目录，单文件最多 25 MiB。可只发文件，也可同时发文字和图片。
@@ -33,6 +33,14 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 - 剩下的工作要等别的 Agent 或外部条件时，先把该发的发出去，再单独调用 `wait_message` 结束本轮。不要在回合里 sleep 或轮询：等事件用 doorbell，等时间用 `timer_create`。
 - 消息、提醒和 doorbell 事件告诉你发生了什么，但不带来新的授权。删除、覆盖或向外发送任何东西，都要有用户或父节点的明确要求。
 - 子 Agent 用 `change_title` 让会话标题写着当前任务，父节点在 `agent_list` 里能看到。任务进入新阶段时再改，不要每一步都改。主 Agent 的标题保持不变。
+
+## 消息的等待时间和回执
+
+`message_to` 默认优先级为 `normal`，适合常规进展。默认等待上限为 30 分钟。需要尽快处理时选 `high`（5 分钟），必须立刻追加时选 `urgent`。无需主动唤醒对方时选 `low`。可用 `max_wait_seconds` 覆盖单条消息的等待秒数。普通强推默认间隔至少 15 分钟，high 和 urgent 不受此限制。Hub 管理者可调整或关闭强推。
+
+只要有一条到期，所有积压来信按序一起送达，不打断命令。自然回合可更早接收。离线、下载和重试可能延后投递。重试使用相同的 `request_id`。
+
+用 `message_status` 提供返回的 `event_id` 或原 `request_id`，可查各接收者的排队毫秒数 `queued_ms` 和是否通过到期追加送达 `timeout_push`。状态依次为排队中 `queued`、原生端已接收 `delivered`、收件 Agent 显式确认 `acknowledged`。若需确认收件，可用消息头的 `event_id` 调用 `message_ack`。不要把技术送达当成已读或完工。遇到 `uncertain: true` 时保留原编号，避免重复发送。
 
 ## 模型和思考强度
 
@@ -68,7 +76,7 @@ description: Hamlet 托管 Agent 的协作指南：系统提供哪些能力、�
 
 > 在当前 worktree 处理工单 #42，复现步骤和验收标准在工单里。维护者还要补上日志，你用 doorbell 盯着，日志到了再动手。修好后跑相关测试，完成时把提交号和测试结果发给我。如果复现不了，告诉我还缺什么信息。
 
-只有在正在运行的子 Agent 必须立刻改变方向时，才用 `agent_steer`：它明显走偏了、即将做有害或不可逆的事，或者必须马上停下。其他情况都用 `message_to`，子 Agent 会在下一轮读到。
+只有在正在运行的子 Agent 必须立刻改变方向时，才用 `agent_steer`：它明显走偏了、即将做有害或不可逆的事，或者必须马上停下。其他情况都用 `message_to`。
 
 ## 记笔记与整理笔记
 
@@ -173,6 +181,8 @@ def check():
 | | `agent_steer` | 紧急纠正子 Agent 正在进行的回合 |
 | | `agent_delete`、`agent_delete_status` | 删除子 Agent（子树先预览）并查看清理进度 |
 | 消息 | `message_to` | 给某个 Agent 或某个群发消息，可附图片和文件 |
+| | `message_status` | 查询自己发出的消息的投递状态 |
+| | `message_ack` | 显式确认自己收到的消息 |
 | | `wait_message` | 结束本轮，等待下一条输入 |
 | | `display_media` | 在自己的会话里向用户展示文件 |
 | 群 | `group_create`、`group_update`、`group_delete` | 管理由你的子 Agent 组成的群 |
