@@ -75,7 +75,6 @@ export function transferMain(db: Database, actor: Agent, next: string) {
     db.run(`DELETE FROM hamlet_inbox WHERE agent=? AND event IN (
         SELECT seq FROM hamlet_events WHERE source='hamlet-handoff' AND event_key=?)`, [old, next])
     db.run('UPDATE hamlet_inbox SET batch=NULL WHERE agent=?', [old])
-    db.run('UPDATE hamlet_message_deliveries SET agent=? WHERE agent=? AND delivered_at IS NULL', [next, old])
     for (const [table, column] of [
         ['agents', 'parent_id'], ['groups', 'owner'], ['members', 'agent'], ['timers', 'owner'],
         ['doorbells', 'owner'], ['attachment_access', 'agent'], ['inbox', 'agent'],

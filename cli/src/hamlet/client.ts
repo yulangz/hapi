@@ -9,7 +9,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { configuration } from '@/configuration'
 import { runtimePath } from '@/projectPath'
 import type { ApiSessionClient } from '@/api/apiSession'
-import { hamletToolDescriptions, hasMessageContent, hamletTools, messageTiming, steerInput, type HamletBatch } from '@hamlet/protocol/hamlet'
+import { hamletToolDescriptions, hasMessageContent, hamletTools, messagePriority, steerInput, type HamletBatch } from '@hamlet/protocol/hamlet'
 import {
     detectImageMimeType,
     detectDisplayMediaMimeType,
@@ -94,7 +94,7 @@ export const managedTools = {
     wait_message: z.object({}),
     agent_steer: steerInput.extend({ images: z.array(attachment).default([]) }).refine(hasMessageContent, 'Provide text or images'),
     message_to: z.object({
-        ...messageTiming,
+        priority: messagePriority,
         target: z.union([z.object({ agent_id: z.string() }), z.object({ group_id: z.string() })]),
         text: z.string().optional(),
         images: z.array(attachment).optional(),
@@ -145,7 +145,6 @@ export function eventHeader(e: HamletBatch['events'][number], steer: boolean, ti
         const kind = e.kind === 'initial' ? '首轮任务' : steer ? '紧急纠正（追加到你正在进行的回合）' : '消息'
         fields.push(
             '类型：' + kind,
-            e.kind === 'message' && !steer && 'event_id：' + e.seq,
             e.sender_name && '发送者：' + e.sender_name,
             e.relation && '关系：' + relationLabel[e.relation],
             '发送者 agent_id：' + e.sender,

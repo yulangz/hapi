@@ -287,10 +287,6 @@ export class HamletService {
                 if (result.event_id) this.scheduler.schedule()
                 return result
             }
-            case 'message_status':
-                return db.deliveries.status(actor.id, hamletTools.message_status.parse(input), Date.now())
-            case 'message_ack':
-                return db.deliveries.acknowledge(actor.id, hamletTools.message_ack.parse(input).event_id, Date.now())
             case 'notify_user':
                 return this.notifyUser(actor, input)
             case 'timer_create': {

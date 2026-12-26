@@ -29,15 +29,11 @@ export type AgentConfig = z.output<typeof AgentConfig>
 
 export const AttachmentRef = z.object({ attachment_id: id, caption: z.string().optional() })
 export const ImageRef = AttachmentRef
-export const messageTiming = {
-    priority: z.enum(['urgent', 'high', 'normal', 'low']).optional()
-        .describe('When busy: urgent immediately, high after 5 min, normal (default) after 30 min, low waits passively. Does not reorder messages.'),
-    max_wait_seconds: z.number().int().min(0).max(2_147_483_647).optional()
-        .describe('Override the priority wait in seconds (0 = due now). Hub enablement and normal cooldown still apply.'),
-}
+export const messagePriority = z.enum(['urgent', 'high', 'normal', 'low']).optional()
+    .describe('Busy recipient defaults: urgent immediately, high after 5 min, normal after 30 min (default), low waits passively. Priority never changes message order.')
 export const OutgoingMessage = z
     .object({
-        ...messageTiming,
+        priority: messagePriority,
         target: z.union([z.object({ agent_id: id }), z.object({ group_id: id })]),
         text: z.string().default(''),
         images: z.array(ImageRef).default([]),
@@ -71,11 +67,6 @@ export const hamletTools = {
     group_list: z.object({}),
     group_members: z.object({ group_id: id }),
     message_to: OutgoingMessage,
-    message_status: z.object({
-        event_id: z.number().int().positive().optional(),
-        request_id: id.optional(),
-    }).refine(p => (p.event_id === undefined) !== (p.request_id === undefined), 'Provide event_id or request_id'),
-    message_ack: z.object({ event_id: z.number().int().positive() }),
     notify_user: z.strictObject({
         text: nonEmpty.refine(text => Array.from(text).length <= 60, 'Use at most 60 Unicode characters')
             .describe('One sentence summarizing the update, up to 60 Unicode characters'),
@@ -182,12 +173,8 @@ export const hamletToolDescriptions: Record<HamletTool | 'wait_message' | 'displ
         'Send a message to one agent (target.agent_id: your parent, a direct child, or a member of a group you are in), or to every other member of a group you belong to (target.group_id). ' +
         'Your ordinary replies are only visible in your own session: your parent and other agents see nothing unless you message them, so report results, blockers and questions here. ' +
         'Messages normally arrive together at the next turn. By default the Hub also appends all waiting messages in order to a busy turn when any wait expires, without interrupting commands. ' +
-        'Use priority or max_wait_seconds to change timing. Check message_status with the returned event_id or your request_id. ' +
+        'Use priority to change timing. Normal pushes have a 15-minute cooldown by default. ' +
         'Use images for inline pictures or files for downloadable files (up to 25 MiB each). Each item takes a local path or a received attachment_id and an optional caption. The receiving Runner saves files and supplies their absolute paths, even across machines. Reuse request_id when retrying so the message is not sent twice.',
-    message_status:
-        'Check your own message by event_id or request_id. Per recipient: queued (including uncertain dispatch), delivered (native acceptance), acknowledged (explicit message_ack), queue time and timeout_push. Delivery does not prove reading.',
-    message_ack:
-        'Explicitly acknowledge one delivered message using the event_id from its Hamlet header. This signals receipt to the sender, without claiming task completion.',
     notify_user:
         'When you reach a clear conclusion, call this tool first to bring the user back, then answer in the conversation. ' +
         'Also notify when the user needs to act or decide, an important change affects the outcome, or a requested reminder is due. ' +

@@ -117,25 +117,34 @@ trust_level = "trusted"
     for (const [text, priority] of [['WAIT_A', 'normal'], ['WAIT_B', 'low'], ['WAIT_C', 'high'], ['WAIT_D', 'normal']]) {
         const result = await post<{ event_id: number }>('/hamlet/tool/message_to', { target: { agent_id: main }, text, priority, request_id: text }, sender)
         ids.push(result.event_id)
+        if (text === 'WAIT_A') await Bun.sleep(300)
     }
-    type Status = { recipients: { status: string; timeout_push: boolean; queued_ms: number }[] }
-    const status = async (event_id: number) => (await post<Status>('/hamlet/tool/message_status', { event_id }, sender)).recipients[0]
-    await waitFor('native acceptance', async () => (await status(ids[3])).status === 'delivered')
+    // Inspect the private test database, without adding any sender-side tools.
+    const snapshot = db.query<{ batch: string; pushed_at: number; created_at: number }, [string]>(`
+        SELECT i.batch,c.pushed_at,e.created_at FROM hamlet_inbox i
+        JOIN hamlet_message_queue q USING(agent,event) JOIN hamlet_events e ON e.seq=i.event
+        JOIN hamlet_message_cooldowns c ON c.agent=i.agent
+        WHERE i.agent=? AND q.state='consumed' ORDER BY i.event`)
+    await waitFor('native acceptance', () => snapshot.all(main).length === 4)
     assert(!existsSync(join(home, 'finished')), 'must steer while the command runs')
-    assert((await status(ids[2])).queued_ms >= 1000, 'must respect the configured high-priority deadline')
-    for (const id of ids) assert.equal((await status(id)).timeout_push, true)
+    const rows = snapshot.all(main)
+    assert.equal(new Set(rows.map(r => r.batch)).size, 1)
+    assert.match(rows[0].batch, /^hamlet:due:/)
+    assert(rows[2].created_at > rows[0].created_at, 'high priority must arrive later')
+    assert(rows[2].pushed_at >= rows[2].created_at + 1000, 'must respect the configured high-priority deadline')
     await waitFor('command and follow-up model input', () => existsSync(join(home, 'finished')) && requests.length >= 2)
     assert.match(requests[1], /WAIT_A.*WAIT_B.*WAIT_C.*WAIT_D/)
     assert.equal(requests[1].match(/WAIT_[ABCD]/g)?.length, 4)
-    assert.equal(db.query('SELECT DISTINCT batch FROM hamlet_message_deliveries').all().length, 1)
     assert.equal(db.query("SELECT * FROM messages WHERE local_id LIKE 'hamlet-event:%'").all().length, 5)
-    assert.equal(db.query('SELECT * FROM hamlet_inbox WHERE event IN (SELECT event FROM hamlet_message_deliveries)').all().length, 0)
     // A new low-priority message gets a natural turn even during cooldown.
     const last = await post<{ event_id: number }>('/hamlet/tool/message_to', {
         target: { agent_id: main }, text: 'WAIT_E', priority: 'low',
     }, sender)
-    await waitFor('natural follow-up', async () => requests.length >= 3 && (await status(last.event_id)).status === 'delivered')
-    assert.equal((await status(last.event_id)).timeout_push, false)
+    const remaining = db.query('SELECT 1 FROM hamlet_message_queue WHERE agent=?')
+    await waitFor('idle cleanup after natural follow-up', () => requests.length >= 3 && !remaining.get(main))
+    assert.deepEqual(db.query('SELECT pushed_at FROM hamlet_message_cooldowns WHERE agent=?').get(main),
+        { pushed_at: rows[0].pushed_at })
+    assert(last.event_id > ids[3])
     assert.match(requests[2], /WAIT_E/)
     assert.equal(requests[2].match(/WAIT_[ABCD]/g)?.length, 4)
     console.log('PASS: single ordered ABCD snapshot, command completed, E delivered naturally during cooldown')

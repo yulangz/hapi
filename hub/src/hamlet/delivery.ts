@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite'
 import type { OutgoingMessage } from '@hamlet/protocol/hamlet'
 import type { z } from 'zod'
 
-type Timing = Pick<z.output<typeof OutgoingMessage>, 'priority' | 'max_wait_seconds'>
+type Priority = NonNullable<z.output<typeof OutgoingMessage>['priority']>
 
 export function deliveryPolicy(env: NodeJS.ProcessEnv = process.env) {
     function seconds(key: string, fallback: number) {
@@ -21,104 +21,69 @@ export function deliveryPolicy(env: NodeJS.ProcessEnv = process.env) {
     }
 }
 
-// Additive, like the handoff tables. Only pending mail can be backfilled:
-// a historical transcript row alone is not evidence of native consumption.
+// Only live inbox rows need scheduling state. They follow ownership on
+// handoff and disappear with the corresponding inbox entry at idle ACK.
 export const deliverySchema = `
-CREATE TABLE IF NOT EXISTS hamlet_message_deliveries (
-    agent TEXT NOT NULL REFERENCES hamlet_agents ON DELETE CASCADE,
-    event INTEGER NOT NULL REFERENCES hamlet_events ON DELETE CASCADE,
-    priority TEXT NOT NULL DEFAULT 'normal', wait_seconds INTEGER,
-    batch TEXT, delivered_at INTEGER, acknowledged_at INTEGER, uncertain INTEGER NOT NULL DEFAULT 0,
-    timeout_push INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(agent,event)
+CREATE TABLE IF NOT EXISTS hamlet_message_queue (
+    agent TEXT NOT NULL, event INTEGER NOT NULL, priority TEXT NOT NULL DEFAULT 'normal',
+    state TEXT NOT NULL DEFAULT 'pending', PRIMARY KEY(agent,event),
+    FOREIGN KEY(agent,event) REFERENCES hamlet_inbox(agent,event) ON UPDATE CASCADE ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS hamlet_delivery_pending ON hamlet_message_deliveries(agent,event)
-    WHERE delivered_at IS NULL;
-CREATE INDEX IF NOT EXISTS hamlet_delivery_event ON hamlet_message_deliveries(event);
-CREATE INDEX IF NOT EXISTS hamlet_delivery_batch ON hamlet_message_deliveries(agent,batch);
-CREATE INDEX IF NOT EXISTS hamlet_delivery_cooldown ON hamlet_message_deliveries(agent,delivered_at)
-    WHERE timeout_push=1;
-INSERT OR IGNORE INTO hamlet_message_deliveries(agent,event)
+CREATE TABLE IF NOT EXISTS hamlet_message_cooldowns (
+    agent TEXT PRIMARY KEY REFERENCES hamlet_agents ON DELETE CASCADE, pushed_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO hamlet_message_queue(agent,event)
     SELECT i.agent,i.event FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event WHERE e.kind='message';
 `
 
-type Pending = { agent: string; event: number; priority: NonNullable<Timing['priority']>; wait_seconds: number | null
-    created_at: number; last_push: number | null }
+type Pending = { agent: string; priority: Priority; created_at: number; pushed_at: number | null }
 
 export class MessageDeliveries {
-    constructor(private readonly db: Database, readonly policy = deliveryPolicy()) {}
+    constructor(private readonly db: Database, private readonly policy = deliveryPolicy()) {}
 
-    add(agent: string, event: number, timing: Timing) {
-        this.db.run(`INSERT INTO hamlet_message_deliveries(agent,event,priority,wait_seconds) VALUES(?,?,?,?)`,
-            [agent, event, timing.priority ?? 'normal', timing.max_wait_seconds ?? null])
+    add(agent: string, event: number, priority: Priority = 'normal') {
+        this.db.run('INSERT INTO hamlet_message_queue(agent,event,priority) VALUES(?,?,?)', [agent, event, priority])
     }
 
-    // Re-evaluate unclaimed mail with the current Hub policy after restart.
     deadlines(agent?: string): Map<string, number> {
         const next = new Map<string, number>()
         if (!this.policy.enabled) return next
         const pending = this.db.query<Pending, [string | null]>(`
-            SELECT i.agent,i.event,d.priority,d.wait_seconds,e.created_at,
-                (SELECT MAX(delivered_at) FROM hamlet_message_deliveries WHERE agent=i.agent AND timeout_push=1) AS last_push
-            FROM hamlet_inbox i JOIN hamlet_events e ON e.seq=i.event
-            JOIN hamlet_message_deliveries d ON d.agent=i.agent AND d.event=i.event
-            WHERE d.delivered_at IS NULL AND (?1 IS NULL OR i.agent=?1)
-              AND NOT EXISTS (SELECT 1 FROM hamlet_handoffs h WHERE h.previous=i.agent AND h.incomplete=0)
+            SELECT q.agent,q.priority,e.created_at,c.pushed_at
+            FROM hamlet_message_queue q JOIN hamlet_events e ON e.seq=q.event
+            LEFT JOIN hamlet_message_cooldowns c ON c.agent=q.agent
+            WHERE q.state!='consumed' AND q.priority!='low' AND (?1 IS NULL OR q.agent=?1)
+              AND NOT EXISTS (SELECT 1 FROM hamlet_handoffs h WHERE h.previous=q.agent AND h.incomplete=0)
         `).all(agent ?? null)
         for (const row of pending) {
-            const seconds = row.wait_seconds ?? { urgent: 0, high: this.policy.high, normal: this.policy.normal, low: null }[row.priority]
-            if (seconds === null) continue
+            const seconds = row.priority === 'urgent' ? 0 : row.priority === 'high' ? this.policy.high : this.policy.normal
             let due = row.created_at + seconds * 1000
-            if (row.last_push !== null && (row.priority === 'normal' || row.priority === 'low')) {
-                due = Math.max(due, row.last_push + this.policy.cooldown * 1000)
+            if (row.pushed_at !== null && row.priority === 'normal') {
+                due = Math.max(due, row.pushed_at + this.policy.cooldown * 1000)
             }
             if (due < (next.get(row.agent) ?? Infinity)) next.set(row.agent, due)
         }
         return next
     }
 
-    // The Runner can report a natural batch during a long turn. Its inbox
-    // rows stay until idle ACK for turn inspection and the handoff barrier.
     confirm(agent: string, batch: string, now: number) {
-        this.db.run(`UPDATE hamlet_message_deliveries SET delivered_at=?3, batch=?2, timeout_push=?4, uncertain=0
-            WHERE agent=?1 AND delivered_at IS NULL AND event IN
-            (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`,
-            [agent, batch, now, Number(batch.startsWith('hamlet:due:'))])
+        const { changes } = this.db.run(`UPDATE hamlet_message_queue SET state='consumed'
+            WHERE agent=?1 AND state!='consumed' AND event IN
+            (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`, [agent, batch])
+        if (!changes || !batch.startsWith('hamlet:due:')) return false
+        this.db.run(`INSERT INTO hamlet_message_cooldowns(agent,pushed_at) VALUES(?,?)
+            ON CONFLICT(agent) DO UPDATE SET pushed_at=excluded.pushed_at`, [agent, now])
+        return true
     }
 
     isUncertain(agent: string, batch: string) {
-        return Boolean(this.db.query(`SELECT 1 FROM hamlet_inbox i JOIN hamlet_message_deliveries d
-            ON d.agent=i.agent AND d.event=i.event WHERE i.agent=? AND i.batch=? AND d.uncertain=1 LIMIT 1`)
-            .get(agent, batch))
+        return Boolean(this.db.query(`SELECT 1 FROM hamlet_inbox i JOIN hamlet_message_queue q USING(agent,event)
+            WHERE i.agent=? AND i.batch=? AND q.state='uncertain' LIMIT 1`).get(agent, batch))
     }
 
     uncertain(agent: string, batch: string) {
-        this.db.run(`UPDATE hamlet_message_deliveries SET uncertain=1 WHERE agent=?1 AND delivered_at IS NULL
+        this.db.run(`UPDATE hamlet_message_queue SET state='uncertain' WHERE agent=?1 AND state='pending'
             AND event IN (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`, [agent, batch])
-    }
-
-    acknowledge(agent: string, event: number, now: number) {
-        const result = this.db.run(`UPDATE hamlet_message_deliveries SET acknowledged_at=COALESCE(acknowledged_at,?)
-            WHERE agent=? AND event=? AND delivered_at IS NOT NULL`, [now, agent, event])
-        if (!result.changes) throw new Error('Delivered message unavailable')
-        return { event_id: event, status: 'acknowledged' }
-    }
-
-    status(sender: string, key: { event_id?: number; request_id?: string }, now: number) {
-        const message = this.db.query<{ seq: number; created_at: number }, [string, number | null, string | null]>(`
-            SELECT seq,created_at FROM hamlet_events WHERE source=? AND kind='message'
-                AND (seq=? OR event_key=?) AND NOT EXISTS (SELECT 1 FROM hamlet_steers WHERE event=seq)
-        `).get(sender, key.event_id ?? null, key.request_id ?? null)
-        if (!message) throw new Error('Message unavailable')
-        const recipients = this.db.query<{
-            agent_id: string; priority: string; max_wait_seconds: number | null; delivered_at: number | null
-            acknowledged_at: number | null; timeout_push: number; uncertain: number
-        }, [number]>(`SELECT agent AS agent_id,priority,wait_seconds AS max_wait_seconds,delivered_at,acknowledged_at,
-            timeout_push,uncertain FROM hamlet_message_deliveries WHERE event=? ORDER BY agent`).all(message.seq)
-        return { event_id: message.seq, queued_at: message.created_at, recipients: recipients.map(row => ({
-            ...row, timeout_push: Boolean(row.timeout_push), uncertain: Boolean(row.uncertain),
-            queued_ms: Math.max(0, (row.delivered_at ?? now) - message.created_at),
-            status: row.acknowledged_at !== null ? 'acknowledged' : row.delivered_at !== null ? 'delivered' : 'queued',
-        })) }
     }
 }
 

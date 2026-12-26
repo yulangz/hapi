@@ -26,14 +26,11 @@ function create(key: string, owner?: Agent, namespace = 'alpha') {
     db.ack(agent.id, db.claim(agent.id)!.id)
     return agent
 }
-function send(text: string, minutes: number, priority?: 'low' | 'normal' | 'high' | 'urgent', max_wait_seconds?: number) {
-    return db.send(parent, { target: { agent_id: child.id }, text, images: [], request_id: text, priority, max_wait_seconds },
+function send(text: string, minutes: number, priority?: 'low' | 'normal' | 'high' | 'urgent') {
+    return db.send(parent, { target: { agent_id: child.id }, text, images: [], request_id: text, priority },
         start + minutes * minute).event_id!
 }
 function due() { return db.deliveries.deadlines().get(child.id) }
-function check(request_id: string, now = start) {
-    return db.deliveries.status(parent.id, { request_id }, now).recipients[0]
-}
 function restart() {
     hub.close()
     hub = new Store(join(directory, 'test.db'))
@@ -65,26 +62,27 @@ test('10:10 snapshot includes ABCD exactly once in sequence, excludes reminders 
     expect(db.claimDue(child.id, now - 1)).toBeNull()
     const snapshot = db.claimDue(child.id, now)!
     expect(snapshot.events.map(e => e.text)).toEqual(['A', 'B', 'C', 'D'])
-    expect(check('A', now)).toMatchObject({ status: 'queued', queued_ms: 10 * minute, timeout_push: false })
+    expect(db.claimDue(child.id, now)).toEqual(snapshot)
     send('E', 11, 'low')
     db.deliveries.uncertain(child.id, snapshot.id)
     restart()
-    expect(check('A')).toMatchObject({ status: 'queued', uncertain: true })
     db.release(child.id, snapshot.id)
     expect(db.claimDue(child.id, now + minute)).toEqual({ id: snapshot.id, events: [], reconcile_only: true, uncertain: true })
     expect(db.claim(child.id)?.id).toBe(snapshot.id)
     expect(db.confirmInbox(child.id, snapshot.id, now + minute)).toHaveLength(4)
     expect(db.confirmInbox(child.id, snapshot.id, now + 2 * minute)).toHaveLength(0)
     expect(db.batchEvents(child.id, snapshot.id)).toEqual(snapshot.events)
-    expect(check('B', now + 3 * minute)).toMatchObject({
-        status: 'delivered', uncertain: false, queued_ms: 9 * minute, timeout_push: true,
-    })
     expect(due()).toBeUndefined()
     expect(db.claim(child.id)?.events.map(e => e.text)).toEqual(['timer', 'E'])
+    expect(db.batchEvents(child.id, snapshot.id)).toEqual([])
 })
 
 test('persistent cooldown constrains normal only, high waits five minutes and urgent bypasses it', () => {
-    send('one', 0, 'normal', 0)
+    // Shorten normal globally so the cooldown is observable.
+    const shortNormal = () => new HamletStore((hub as unknown as { db: Database }).db,
+        deliveryPolicy({ HAMLET_MESSAGE_MAX_WAIT_SECONDS: '60' }))
+    db = shortNormal()
+    send('one', 0, 'urgent')
     const push = (minutes: number) => {
         const at = start + minutes * minute
         const snapshot = db.claimDue(child.id, at)!
@@ -92,22 +90,25 @@ test('persistent cooldown constrains normal only, high waits five minutes and ur
         return snapshot.events.map(e => e.text)
     }
     expect(push(0)).toEqual(['one'])
-    send('two', 1, 'normal', 1)
+    expect(db.pending()).toEqual([])
+    expect(db.claim(child.id)).toBeNull()
+    send('two', 1, 'normal')
     restart()
+    db = shortNormal()
     expect(due()).toBe(start + 15 * minute)
     send('three', 2, 'high')
     expect(due()).toBe(start + 7 * minute)
     expect(push(7)).toEqual(['two', 'three'])
     send('four', 8, 'urgent')
     expect(push(8)).toEqual(['four'])
-    send('five', 9, 'normal', 0)
+    send('five', 9, 'normal')
     expect(due()).toBe(start + 23 * minute)
     const natural = db.claim(child.id)!
     db.confirmInbox(child.id, natural.id, start + 9 * minute)
-    expect(check('five')).toMatchObject({ status: 'delivered', queued_ms: 0, timeout_push: false })
+    expect(due()).toBeUndefined()
     // Long-running natural input still appears in agent_list, but does not
     // obstruct a subsequent due snapshot before idle ACK.
-    send('six', 10, 'normal', 0)
+    send('six', 10, 'normal')
     expect(due()).toBe(start + 23 * minute)
     expect(push(23)).toEqual(['six'])
     expect(db.batchEvents(child.id, natural.id)).toEqual(natural.events)
@@ -137,13 +138,11 @@ test('Hub policy, validation and legacy pending inbox migration', () => {
     expect(deliveryPolicy({})).toEqual({ enabled: true, normal: 1800, high: 300, cooldown: 900 })
     expect(() => deliveryPolicy({ HAMLET_MESSAGE_TIMEOUT_ENABLED: 'maybe' })).toThrow()
     expect(() => deliveryPolicy({ HAMLET_MESSAGE_MAX_WAIT_SECONDS: '5.5' })).toThrow()
-    for (const max_wait_seconds of [-1, 0.1, Infinity]) {
-        expect(hamletTools.message_to.safeParse({ target: { agent_id: 'id' }, text: 'ok', max_wait_seconds }).success).toBe(false)
-    }
+    expect(hamletTools.message_to.safeParse({ target: { agent_id: 'id' }, text: 'ok', priority: 'medium' }).success).toBe(false)
     send('old', 0)
     hub.close()
     const legacy = new Database(join(directory, 'test.db'))
-    legacy.exec('DROP TABLE hamlet_message_deliveries')
+    legacy.exec('DROP TABLE hamlet_message_queue; DROP TABLE hamlet_message_cooldowns')
     legacy.close()
     restart()
     expect(due()).toBe(start + 30 * minute)
@@ -186,7 +185,7 @@ test('scheduler advances the wake-up, skips offline agents and backs off unresol
     } finally { scheduler.stop() }
 })
 
-test('authenticated group receipts are per recipient and sender-only, ack is explicit and idempotent', async () => {
+test('group claims preserve attachments, idempotency, membership snapshots and recipient isolation', async () => {
     const peer = create('peer', parent)
     const outsider = create('outsider', undefined, 'beta')
     const group = db.createGroup(parent, 'group', [child.id, peer.id], true).id
@@ -199,24 +198,18 @@ test('authenticated group receipts are per recipient and sender-only, ack is exp
     db.addAttachment('file', parent.id, 'file.txt', 'text/plain', 42)
     const msg = { target: { group_id: group }, request_id: 'first', priority: 'urgent', files: [{ attachment_id: 'file' }] }
     const out = await (await call(parent, 'tool/message_to', msg)).json() as { event_id: number }
-    expect((await call(parent, 'tool/message_to', { ...msg, priority: 'low' })).status).toBe(200)
-    expect((await call(child, 'tool/message_ack', out)).status).toBe(400)
-    for (const actor of [child, peer, outsider]) expect((await call(actor, 'tool/message_status', out)).status).toBe(400)
+    expect(await (await call(parent, 'tool/message_to', { ...msg, priority: 'low' })).json()).toEqual({ duplicate: true })
+    expect((await call(outsider, 'tool/message_to', msg)).status).toBe(400)
     db.updateGroup(parent, group, [], [peer.id])
     const [a, b] = await Promise.all([call(child, 'inbox/due'), call(child, 'inbox/due')])
     const batch = await a.json() as { id: string }
     expect(await b.json()).toEqual(batch)
     expect(batch).toMatchObject({ events: [{ seq: out.event_id, files: msg.files }] })
     await call(outsider, 'inbox/delivered/' + batch.id)
-    expect((await call(child, 'tool/message_ack', out)).status).toBe(400)
+    expect(await (await call(child, 'inbox/due')).json()).toEqual(batch)
     await call(child, 'inbox/delivered/' + encodeURIComponent(batch.id))
-    expect((await call(child, 'tool/message_ack', out)).status).toBe(200)
-    expect((await call(child, 'tool/message_ack', out)).status).toBe(200)
-    expect((await call(peer, 'tool/message_ack', out)).status).toBe(400)
-    expect(await (await call(parent, 'tool/message_status', out)).json()).toMatchObject({
-        event_id: out.event_id, recipients: expect.arrayContaining([
-            expect.objectContaining({ agent_id: child.id, status: 'acknowledged', timeout_push: true }),
-            expect.objectContaining({ agent_id: peer.id, status: 'queued', priority: 'urgent' }),
-        ]),
-    })
+    expect(await (await call(child, 'inbox/due')).json()).toBeNull()
+    expect(await (await call(child, 'inbox')).json()).toBeNull()
+    expect(await (await call(peer, 'inbox/due')).json()).toMatchObject({ events: [{ seq: out.event_id, files: msg.files }] })
+    expect(await (await call(outsider, 'inbox/due')).json()).toBeNull()
 })

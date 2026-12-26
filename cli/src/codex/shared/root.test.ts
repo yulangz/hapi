@@ -168,7 +168,7 @@ describe('Hamlet deadline delivery', () => {
         await f.wake();
         expect(f.report.mock.calls).toEqual([[batch.id, 'delivered'], [batch.id, 'delivered']]);
         const input = await new HamletClient('test').input(batch, 'sid');
-        expect(input[0].text).toContain('类型：消息 · event_id：1');
+        expect(input[0].text).toContain('类型：消息 · 发送者 agent_id：peer');
         expect(f.requests.mock.calls).toEqual([['turn/steer', {
             threadId: 'thread', expectedTurnId: 'busy', clientUserMessageId: batch.id, input,
         }]]);
