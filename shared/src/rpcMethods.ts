@@ -1,4 +1,5 @@
 export const RPC_METHODS = {
+    HamletInboxDue: 'hamlet-inbox-due',
     HamletControlTurn: 'hamlet-control-turn',
     HamletCurrentTurn: 'hamlet-current-turn',
     Permission: 'permission',

@@ -1,3 +1,4 @@
+import { MessageDeliveries, type deliveryPolicy } from './delivery'
 import { handoffInstructions, handoffReady, hasQueuedInput, transferMain, type Handoff } from './handoff'
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
@@ -30,7 +31,10 @@ const card = `a.id AS agent_id, a.name, a.description, COALESCE(json_extract(s.m
 const cards = 'hamlet_agents a LEFT JOIN sessions s ON s.id=a.id'
 
 export class HamletStore {
-    constructor(private readonly db: Database) {}
+    readonly deliveries: MessageDeliveries
+    constructor(private readonly db: Database, policy?: ReturnType<typeof deliveryPolicy>) {
+        this.deliveries = new MessageDeliveries(db, policy)
+    }
 
     agent(id: string) {
         return this.db.query<Agent, [string]>('SELECT * FROM hamlet_agents WHERE id=?').get(id)
@@ -178,13 +182,14 @@ export class HamletStore {
         targets: string[],
         group: string | null = null,
         files: Attachment[] = [],
+        now = Date.now(),
     ) {
         const inserted = this.db
-            .query<{ seq: number }, [string, string, string, string, string, string, string | null]>(
-                `INSERT INTO hamlet_events(source,event_key,kind,text,images,files,group_id)
-            VALUES(?,?,?,?,?,?,?) ON CONFLICT(source,event_key) DO NOTHING RETURNING seq`,
+            .query<{ seq: number }, [string, string, string, string, string, string, string | null, number]>(
+                `INSERT INTO hamlet_events(source,event_key,kind,text,images,files,group_id,created_at)
+            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(source,event_key) DO NOTHING RETURNING seq`,
             )
-            .get(source, key, kind, text, JSON.stringify(images), JSON.stringify(files), group)
+            .get(source, key, kind, text, JSON.stringify(images), JSON.stringify(files), group, now)
         if (!inserted) return { duplicate: true }
         for (const target of targets) {
             this.db.run('INSERT INTO hamlet_inbox(agent,event) VALUES(?,?)', [target, inserted.seq])
@@ -237,7 +242,7 @@ export class HamletStore {
         `).get(id, namespace)
         return current && this.agent(current.id)
     }
-    send(actor: Agent, message: z.output<typeof OutgoingMessage>) {
+    send(actor: Agent, message: z.output<typeof OutgoingMessage>, now = Date.now()) {
         return this.db
             .transaction(() => {
                 let targets: string[]
@@ -275,7 +280,7 @@ export class HamletStore {
                 for (const file of message.files ?? []) {
                     if (!this.attachment(file.attachment_id, actor.id)) throw new Error('File unavailable')
                 }
-                return this.enqueue(
+                const result = this.enqueue(
                     actor.id,
                     'message',
                     message.request_id ?? randomUUID(),
@@ -284,7 +289,12 @@ export class HamletStore {
                     targets,
                     'group_id' in message.target ? message.target.group_id : null,
                     message.files,
+                    now,
                 )
+                if (result.event_id) {
+                    for (const agent of targets) this.deliveries.add(agent, result.event_id, message.priority)
+                }
+                return result
             })
             .immediate()
     }
@@ -314,18 +324,70 @@ export class HamletStore {
             .query<
                 Agent,
                 []
-            >(`SELECT a.* FROM hamlet_agents a JOIN (SELECT DISTINCT agent FROM hamlet_inbox) i ON i.agent=a.id`)
+            >(`SELECT a.* FROM hamlet_agents a JOIN (SELECT DISTINCT i.agent FROM hamlet_inbox i
+                LEFT JOIN hamlet_message_queue q USING(agent,event)
+                WHERE q.state IS NULL OR q.state!='consumed') i ON i.agent=a.id`)
             .all()
+    }
+    private claimedBatch(agent: string, id: string, busy: boolean): HamletBatch | null {
+        const unresolved = this.deliveries.unresolved(agent, id)
+        if (unresolved) {
+            const { thread_id, turn_id } = unresolved
+            return { id, events: [], reconcile_only: true, uncertain: true,
+                ...(thread_id && turn_id ? { target: { thread_id, turn_id } } : {}) }
+        }
+        if (busy !== id.startsWith('hamlet:due:')) return { id, events: [], reconcile_only: true }
+        const events = this.batchEvents(agent, id)
+        return events.length ? { id, events } : null
+    }
+    claimDue(agent: string, now: number): HamletBatch | null {
+        return this.db.transaction(() => {
+            if ((this.deliveries.deadlines(agent).get(agent) ?? Infinity) > now) return null
+            // A lost reply leaves a durable claim. Return the same ID for
+            // reconciliation, never include its rows under a second ID.
+            const old = this.db.query<{ batch: string }, [string]>(`
+                SELECT i.batch FROM hamlet_inbox i JOIN hamlet_message_queue d
+                ON d.agent=i.agent AND d.event=i.event
+                WHERE i.agent=? AND i.batch IS NOT NULL AND d.state!='consumed' LIMIT 1
+            `).get(agent)
+            const id = old?.batch ?? 'hamlet:due:' + randomUUID()
+            if (!old) this.db.run(`UPDATE hamlet_inbox SET batch=?2 WHERE agent=?1 AND batch IS NULL
+                AND event IN (SELECT event FROM hamlet_message_queue WHERE agent=?1 AND state='pending')`, [agent, id])
+            return this.claimedBatch(agent, id, true)
+        }).immediate()
+    }
+    release(agent: string, batch: string, target?: HamletBatch['target']) {
+        this.db.transaction(() => {
+            // Ordinary releases cannot clear a pinned or consumed submission.
+            // A negative result applies only to the exact pinned batch and turn.
+            if (target) {
+                const changed = this.db.run(`UPDATE hamlet_message_queue
+                    SET state='pending',target_thread=NULL,target_turn=NULL
+                    WHERE agent=?1 AND state='uncertain' AND target_thread=?3 AND target_turn=?4
+                    AND event IN (SELECT event FROM hamlet_inbox WHERE agent=?1 AND batch=?2)`,
+                    [agent, batch, target.thread_id, target.turn_id])
+                if (!changed.changes) return
+            }
+            this.db.run(`UPDATE hamlet_inbox SET batch=NULL WHERE agent=?1 AND batch=?2 AND NOT EXISTS (
+                SELECT 1 FROM hamlet_message_queue d JOIN hamlet_inbox i USING(agent,event)
+                WHERE i.agent=?1 AND i.batch=?2 AND d.state!='pending'
+            )`, [agent, batch])
+        }).immediate()
     }
     claim(agent: string): HamletBatch | null {
         if (!this.db.query('SELECT 1 FROM hamlet_inbox WHERE agent=? LIMIT 1').get(agent)) return null
         return this.db
             .transaction(() => {
+                // Busy-turn inspection still needs confirmed steer batches.
+                // Retire them once the Runner polls idle, before claiming new mail.
+                this.db.run(`DELETE FROM hamlet_inbox WHERE agent=?1 AND batch LIKE 'hamlet:due:%'
+                    AND event IN (SELECT event FROM hamlet_message_queue WHERE agent=?1 AND state='consumed')`, [agent])
                 const old = this.db
                     .query<
                         { batch: string },
                         [string]
-                    >('SELECT batch FROM hamlet_inbox WHERE agent=? AND batch IS NOT NULL LIMIT 1')
+                    >(`SELECT batch FROM hamlet_inbox WHERE agent=? AND batch IS NOT NULL
+                        ORDER BY batch LIKE 'hamlet:due:%' DESC LIMIT 1`)
                     .get(agent)
                 const id = old?.batch ?? 'hamlet:' + randomUUID()
                 if (!old) {
@@ -341,8 +403,7 @@ export class HamletStore {
                         if (!earlier.changes) this.db.run('UPDATE hamlet_inbox SET batch=? WHERE agent=? AND event=?', [id, agent, request.seq])
                     }
                 }
-                const events = this.batchEvents(agent, id)
-                return events.length ? { id, events } : null
+                return this.claimedBatch(agent, id, false)
             })
             .immediate()
     }
@@ -417,6 +478,12 @@ export class HamletStore {
         for (const row of rows) {
             this.recordInputs(row.agent, [{ ...row, kind: 'initial', sender: row.agent, images: [], group_id: null, due_at: null }])
         }
+    }
+    confirmInbox(agent: string, batch: string, now: number) {
+        return this.db.transaction(() => {
+            if (!this.deliveries.confirm(agent, batch, now)) return []
+            return this.recordInputs(agent, this.batchEvents(agent, batch))
+        }).immediate()
     }
     ack(agent: string, batch: string) {
         return this.db.transaction(() => {

@@ -3,10 +3,33 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { getCodexSystemPrompt } from '@/codex/utils/systemPrompt'
-import { HamletClient, managedTools } from './client'
-import { agentModelPolicy, hamletToolDescriptions, mainAgentPrompt } from '@hamlet/protocol/hamlet'
+import { HamletClient, managedToolNames, managedTools } from './client'
+import { agentModelPolicy, hamletToolDescriptions, hamletTools, mainAgentPrompt } from '@hamlet/protocol/hamlet'
 import { removeLegacyManagedSkill } from './legacySkill'
 import { runtimePath } from '@/projectPath'
+
+it('keeps the managed tool inventory and adds only optional priority to message_to', () => {
+    const original = [
+        'whoami', 'machine_list', 'agent_create', 'agent_list', 'agent_steer', 'agent_delete_status', 'agent_delete',
+        'group_create', 'group_update', 'group_delete', 'group_list', 'group_members', 'message_to', 'notify_user',
+        'timer_create', 'timer_list', 'timer_delete', 'doorbell_create', 'doorbell_logs', 'doorbell_list',
+        'doorbell_enable', 'doorbell_delete', 'machine_exec',
+    ]
+    expect(Object.keys(hamletTools).sort()).toEqual([...original].sort())
+    const managed = [...original, 'wait_message', 'display_media'].sort()
+    expect(managedToolNames(true).sort()).toEqual(managed)
+    expect(managedToolNames(false).sort()).toEqual(managed.filter(n => !['machine_exec', 'notify_user'].includes(n)))
+    expect(Object.keys(hamletToolDescriptions).sort()).toEqual(managed)
+    for (const schema of [managedTools.message_to, hamletTools.message_to]) {
+        expect(Object.keys(schema.shape).sort()).toEqual(['files', 'images', 'priority', 'request_id', 'target', 'text'])
+        const message = { target: { agent_id: 'recipient' }, text: 'hello' }
+        expect(schema.parse(message).priority).toBeUndefined()
+        for (const priority of ['urgent', 'high', 'normal', 'low']) {
+            expect(schema.parse({ ...message, priority }).priority).toBe(priority)
+        }
+        expect(schema.safeParse({ ...message, priority: 'other' }).success).toBe(false)
+    }
+})
 
 it('renders the sender, relationship and event-time offset in a managed input', async () => {
     vi.stubEnv('HAMLET_USER_TIMEZONE', 'America/Los_Angeles')

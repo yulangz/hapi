@@ -1,3 +1,4 @@
+import { MessageScheduler } from './delivery'
 import { defaultAgentModel, defaultAgentReasoningEffort, hamletTools, mainAgentDreamPrompt, mainAgentDreamSchedule, type HamletTool, type AgentConfig, type HamletBatch, type HamletTurn } from '@hamlet/protocol/hamlet'
 import type { SyncEngine } from '../sync/syncEngine'
 import { RpcTargetMissingError, type RpcGateway } from '../sync/rpcGateway'
@@ -10,19 +11,25 @@ export class HamletService {
     private readonly retryAt = new Map<string, number>()
     private readonly archiving = new Set<string>()
     private readonly machineJobs = new Set<string>()
+    private readonly scheduler: MessageScheduler
     private interval?: ReturnType<typeof setInterval>
     constructor(
         readonly store: HamletStore,
         private readonly engine: SyncEngine,
         private readonly rpc: RpcGateway,
         private readonly enqueueAgentNotification?: EnqueueAgentNotification,
-    ) {}
+    ) {
+        this.scheduler = new MessageScheduler(store.deliveries, id => Boolean(engine.getSession(id)?.active),
+            id => rpc.hamletInboxDue(id))
+    }
     start() {
         this.store.restoreInitialInputs()
+        this.scheduler.start()
         this.interval = setInterval(() => this.tick(), 2000)
         this.interval.unref()
     }
     stop() {
+        this.scheduler.stop()
         clearInterval(this.interval)
     }
 
@@ -42,8 +49,14 @@ export class HamletService {
     }
     claimInbox(agent: string) {
         const batch = this.store.claim(agent)
-        if (batch) this.recordInputs(agent, batch.events)
+        if (batch && !batch.id.startsWith('hamlet:due:')) this.recordInputs(agent, batch.events)
         return batch
+    }
+    confirmInbox(agent: string, batch: string) {
+        for (const message of this.store.confirmInbox(agent, batch, Date.now())) {
+            this.engine.handleRealtimeEvent({ type: 'message-received', sessionId: agent, message })
+        }
+        this.scheduler.confirmed(agent)
     }
     recordInputs(agent: string, events: HamletBatch['events']) {
         for (const message of this.store.recordInputs(agent, events)) {
@@ -136,6 +149,8 @@ export class HamletService {
                 },
             )
         }
+        // Recheck newly active sessions and recover missed wake-ups.
+        this.scheduler.schedule()
         const cleanup = this.store.cleanup()
         for (const machine of this.engine.getOnlineMachines()) {
             if (this.machineJobs.has(machine.id) || !this.rpc.hasHamletRunner(machine.id)) continue
@@ -266,8 +281,12 @@ export class HamletService {
             case 'group_delete':
                 db.deleteGroup(actor, hamletTools.group_delete.parse(input).group_id)
                 break
-            case 'message_to':
-                return db.send(actor, hamletTools.message_to.parse(input))
+            case 'message_to': {
+                const message = hamletTools.message_to.parse(input)
+                const result = db.send(actor, message)
+                if (result.event_id) this.scheduler.schedule()
+                return result
+            }
             case 'notify_user':
                 return this.notifyUser(actor, input)
             case 'timer_create': {

@@ -8,7 +8,8 @@ import { isIndeterminateError } from '../codexAppServerClient';
 const InputSchema = z.array(z.object({ type: z.string() }).passthrough());
 export const SubmissionSchema = z.object({ id: z.string(), input: InputSchema, clientUserMessageId: z.string() });
 const LedgerSchema = z.record(z.string(), z.object({
-    input: InputSchema, state: z.enum(['unknown', 'queued', 'consumed', 'canceled', 'rejected', 'released']), nativeId: z.string().optional()
+    input: InputSchema, state: z.enum(['unknown', 'submitted', 'queued', 'consumed', 'canceled', 'rejected', 'released']),
+    nativeId: z.string().optional(), steerTurn: z.string().optional()
 }));
 export type QueueInput = z.infer<typeof InputSchema>;
 type Entry = z.infer<typeof LedgerSchema>[string];
@@ -44,6 +45,7 @@ export class SharedCodexQueue {
     }
     owns(id: string): boolean { return id in this.entries; }
     state(id: string): Entry['state'] | undefined { return this.entries[id]?.state; }
+    steerTurn(id: string): string | undefined { return this.entries[id]?.steerTurn; }
     /** Slash commands can mutate native state too. Crash/redelivery must not
      * repeat /new, /compact, or a settings change whose outcome was lost. */
     command(id: string, work: () => Promise<string | null>): Promise<string | null> {
@@ -241,11 +243,12 @@ export class SharedCodexQueue {
                     if (!response.deleted) { this.uncertain([id]); return { steered: false, indeterminate: true }; }
                 } catch { this.uncertain([id]); return { steered: false, indeterminate: true }; }
             } else if (freshInput) {
-                entry = { input: freshInput, state: 'unknown' }; this.entries[id] = entry; await this.save();
+                entry = { input: freshInput, state: 'unknown' };
+                if (id.startsWith('hamlet:due:')) entry.steerTurn = expectedTurnId;
+                this.entries[id] = entry; await this.save();
             } else return { steered: false, error: 'Message not queued' };
             try {
                 await this.client.request('turn/steer', { threadId: this.threadId, expectedTurnId, input: entry.input, clientUserMessageId: id });
-                entry.state = 'consumed'; await this.save(); this.consumed([id], true); return { steered: true };
             } catch (error) {
                 if (this.state(id) === 'consumed') return { steered: true };
                 if (isIndeterminateError(error)) { this.uncertain([id]); return { steered: false, indeterminate: true }; }
@@ -260,6 +263,13 @@ export class SharedCodexQueue {
                 } else entry.state = 'rejected';
                 await this.save(); return { steered: false, error: error instanceof Error ? error.message : String(error) };
             }
+            // A deadline steer is buffered in memory until the native userMessage.
+            // Only committed() can confirm it, even if the RPC succeeds.
+            if (entry.steerTurn) {
+                if (this.state(id) !== 'consumed') { entry.state = 'submitted'; await this.save(); }
+                return { steered: true };
+            }
+            entry.state = 'consumed'; await this.save(); this.consumed([id], true); return { steered: true };
         });
     }
 

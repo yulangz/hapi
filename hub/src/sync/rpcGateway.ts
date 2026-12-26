@@ -598,6 +598,10 @@ export class RpcGateway {
         return this.sessionRpc(agent, RPC_METHODS.HamletControlTurn, { turn_id, batch })
     }
 
+    async hamletInboxDue(agent: string) {
+        return this.sessionRpc(agent, RPC_METHODS.HamletInboxDue, {}, 30_000)
+    }
+
     async hamletCurrentTurn(sessionId: string) {
         return HamletTurn.nullable().parse(await this.sessionRpc(sessionId, RPC_METHODS.HamletCurrentTurn, {}, 5000))
     }

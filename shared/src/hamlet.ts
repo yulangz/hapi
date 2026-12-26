@@ -29,8 +29,11 @@ export type AgentConfig = z.output<typeof AgentConfig>
 
 export const AttachmentRef = z.object({ attachment_id: id, caption: z.string().optional() })
 export const ImageRef = AttachmentRef
+export const messagePriority = z.enum(['urgent', 'high', 'normal', 'low']).optional()
+    .describe('For busy recipients, the first urgent push is immediate, with a 5-second gap between urgent pushes. High waits 5 min, normal waits 30 min by default, low waits passively. Priority never changes message order.')
 export const OutgoingMessage = z
     .object({
+        priority: messagePriority,
         target: z.union([z.object({ agent_id: id }), z.object({ group_id: id })]),
         text: z.string().default(''),
         images: z.array(ImageRef).default([]),
@@ -115,8 +118,15 @@ export const HamletTurn = z.object({
 })
 export type HamletTurn = z.infer<typeof HamletTurn>
 
+export const HamletSteerTarget = z.object({ thread_id: id, turn_id: id })
+export type HamletSteerTarget = z.infer<typeof HamletSteerTarget>
+
 export type HamletBatch = {
     id: string
+    /** This claim belongs to the other delivery path. Reconcile the ID only. */
+    reconcile_only?: true
+    uncertain?: true
+    target?: HamletSteerTarget
     events: {
         seq: number
         sender: string
@@ -149,7 +159,7 @@ export const hamletToolDescriptions: Record<HamletTool | 'wait_message' | 'displ
     agent_steer:
         'Inject text or images into the turn a direct child is running right now, so it sees them before that turn ends. ' +
         'Use it only when it is urgent: the child is clearly heading the wrong way, is about to do something harmful or irreversible, or must stop now. ' +
-        'For anything else use message_to, which reaches the child at its next turn. Take turn_id from agent_list; ' +
+        'For anything else use message_to, which can also reach a busy child. Take turn_id from agent_list; ' +
         'a turn_changed result means that turn already ended, so check agent_list again or use message_to.',
     agent_delete:
         'Delete a direct child. A child without descendants is deleted at once. If it has descendants nothing is deleted: you get a preview of the whole subtree and a subtree_version, ' +
@@ -166,7 +176,8 @@ export const hamletToolDescriptions: Record<HamletTool | 'wait_message' | 'displ
     message_to:
         'Send a message to one agent (target.agent_id: your parent, a direct child, or a member of a group you are in), or to every other member of a group you belong to (target.group_id). ' +
         'Your ordinary replies are only visible in your own session: your parent and other agents see nothing unless you message them, so report results, blockers and questions here. ' +
-        'If the recipient is busy the message waits and arrives with any others as one input at its next turn. ' +
+        'Messages normally arrive together at the next turn. By default the Hub also appends all waiting messages in order to a busy turn when any wait expires, without interrupting commands. ' +
+        'Use priority to change timing. Normal pushes have a 15-minute cooldown by default. ' +
         'Use images for inline pictures or files for downloadable files (up to 25 MiB each). Each item takes a local path or a received attachment_id and an optional caption. The receiving Runner saves files and supplies their absolute paths, even across machines. Reuse request_id when retrying so the message is not sent twice.',
     notify_user:
         'When you reach a clear conclusion, call this tool first to bring the user back, then answer in the conversation. ' +

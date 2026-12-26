@@ -70,6 +70,10 @@ export class SharedCodexRoot {
     private readonly hamlet?: HamletClient;
     private readonly currentInputs = new Map<string, HamletTurn['inputs'][number]>();
     private polling = false;
+    private readonly pendingReceipts = new Set<string>();
+    private reporting = false;
+    private nextReport = 0;
+    private nextIdlePoll = 0;
     private enabledInbox = false;
     private interrupted = false;
     private yieldingTurn?: string;
@@ -249,8 +253,17 @@ export class SharedCodexRoot {
             ids => this.session.setSteerDeliveryState(ids, 'queued'));
         await this.queue.load();
         this.projection = new SharedCodexProjection(this.session, threadId, async id => {
+            const previous = this.queue.state(id);
             await this.queue.committed(id);
             if (id.startsWith('hamlet:steer:')) await this.hamlet?.ack(id);
+            else if (this.hamlet && id.startsWith('hamlet:') && previous !== 'consumed' &&
+                (previous !== undefined || this.currentInputs.has(id))) {
+                // Report acceptance during the turn. Keep idle ACK separate:
+                // it is also the barrier for main-agent handoff.
+                this.nextIdlePoll = 0;
+                this.pendingReceipts.add(id);
+                void this.reportReceipts();
+            }
         });
         this.session.updateMetadata(metadata => ({ ...metadata, codexSessionId: threadId, capabilities: {
             ...metadata.capabilities, concurrentClients: true, terminal: true,
@@ -287,23 +300,136 @@ export class SharedCodexRoot {
             await this.client.request('thread/queue/start', { threadId: this.threadId });
         }
     }
-    private async pollInbox(): Promise<void> {
-        if (!this.hamlet || this.polling || !this.enabledInbox || this.currentTurn || this.closed || this.stopping || this.reconnecting) return;
+    private async reportReceipts(): Promise<void> {
+        if (!this.hamlet || this.reporting || !this.pendingReceipts.size || Date.now() < this.nextReport) return;
+        this.reporting = true;
+        try {
+            for (const id of this.pendingReceipts) {
+                await this.hamlet.report(id, 'delivered');
+                this.pendingReceipts.delete(id);
+            }
+        } catch (error) {
+            this.nextReport = Date.now() + 5000;
+            logger.debug('[Hamlet] Receipt pending', error);
+        } finally { this.reporting = false; }
+    }
+    private async reconcileSteer(id: string, target: NonNullable<HamletBatch['target']>): Promise<void> {
+        if (target.thread_id !== this.threadId) return;
+        const pinned = this.queue.steerTurn(id);
+        if (pinned && pinned !== target.turn_id) return;
+        if (this.queue.state(id) === 'rejected') {
+            await this.hamlet!.report(id, 'release', target);
+            return;
+        }
+        // Never reuse a refresh started before submission. A terminal turn
+        // cannot accept a late request with this expectedTurnId.
+        const thread = await this.readThread(target.thread_id, target.turn_id);
+        if (thread.id !== target.thread_id || !Array.isArray(thread.turns)) return;
+        const matching = thread.turns.map(record).filter(turn => turn.id === target.turn_id);
+        if (matching.length !== 1 || !Array.isArray(matching[0].items)) return;
+        const turn = matching[0];
+        const items = matching[0].items.map(record);
+        const inputs = items.filter(item => item.type === 'userMessage');
+        const clientId = (item: Record<string, unknown>) => string(item.clientId ?? item.clientUserMessageId);
+        // Let notifications already received over this connection win a race
+        // with history, including the event that arrived before the RPC reply.
+        await this.notifications;
+        if (this.closed || this.stopping || this.reconnecting || !this.client.isInitialized()) return;
+        if (this.queue.state(id) === 'consumed' || inputs.some(item => clientId(item) === id)) {
+            if (this.queue.state(id) !== 'consumed') await this.queue.committed(id);
+            await this.hamlet!.report(id, 'delivered');
+            return;
+        }
+        if (!['interrupted', 'completed', 'failed'].includes(string(turn.status) ?? '') ||
+            (turn.itemsView !== undefined && turn.itemsView !== 'full') ||
+            items.some(item => !string(item.type)) || inputs.some(item => !clientId(item))) return;
+        if (this.currentTurn === target.turn_id) {
+            // A dropped turn/completed notification can leave local state stale.
+            // Refresh it, then require another fresh check before releasing.
+            if (record(thread.status).type === 'idle') await this.refresh();
+            return;
+        }
+        await this.hamlet!.report(id, 'release', target);
+    }
+
+    private async pollInbox(due = false): Promise<void> {
+        const hub = this.hamlet;
+        const turn = this.currentTurn;
+        const available = () => !this.closed && !this.stopping && !this.reconnecting && this.client.isInitialized();
+        if (!hub || this.polling || !this.enabledInbox || !available() || (turn && !due) ||
+            (!due && Date.now() < this.nextIdlePoll)) return;
         this.polling = true;
         try {
-            const batch = await this.hamlet.batch();
-            if (!batch || this.stopping || this.closed) return;
-            if (this.queue.state(batch.id) === 'consumed') {
-                await this.hamlet.ack(batch.id);
+            const batch = await hub.batch(Boolean(turn));
+            if (!batch || !available()) return;
+            const { id } = batch;
+            const forced = id.startsWith('hamlet:due:');
+            const state = this.queue.state(id);
+            if (state === 'consumed') {
+                if (forced || turn) await hub.report(id, 'delivered');
+                else await hub.ack(id);
                 return;
             }
-            this.retry.cancel();
-            const input = await this.hamlet.input(batch, this.session.sessionId);
-            if (!this.currentTurn && !this.stopping && !this.closed) await this.queue.enqueue(batch.id, input, this.interrupted);
-        } catch (error) { logger.debug('[Hamlet] Inbox delivery', error); }
-        finally { this.polling = false; }
+            if (forced && batch.target) {
+                this.nextIdlePoll = Date.now() + 2000;
+                await this.reconcileSteer(id, batch.target);
+                return;
+            }
+            if (state === 'unknown' || state === 'submitted' || batch.uncertain) {
+                // Unpinned native queue submissions cannot be disproved by a
+                // missing history item. Retry positive reconciliation periodically.
+                this.nextIdlePoll = Date.now() + 30_000;
+                if (!batch.uncertain) await hub.report(id, 'uncertain');
+                await this.refresh();
+                if (this.queue.state(id) === 'consumed') {
+                    this.nextIdlePoll = 0;
+                    await hub.report(id, 'delivered');
+                }
+                return;
+            }
+            if (batch.reconcile_only || forced !== Boolean(turn) || (forced && state === 'rejected')) {
+                // A previous idle claim raced a user turn, or a due claim
+                // outlived its turn. Never submit it under both delivery modes.
+                if (state === 'queued') {
+                    const canceled = await this.queue.cancel(id);
+                    if (canceled !== true) {
+                        await hub.report(id, canceled === 'consumed' ? 'delivered' : 'uncertain');
+                        return;
+                    }
+                }
+                await hub.report(id, 'release');
+                return;
+            }
+            if (state === 'queued') return;
+            const input = await hub.input(batch, this.session.sessionId);
+            if (!available() || turn !== this.currentTurn || (turn && this.yieldingTurn === turn)) {
+                await hub.report(id, 'release');
+                return;
+            }
+            if (!turn) {
+                this.retry.cancel();
+                await this.queue.enqueue(id, input, this.interrupted);
+                return;
+            }
+            // Pinned native steer only. The parent control RPC also supports
+            // interrupt; the inbox must never enter that branch.
+            const target = { thread_id: this.threadId, turn_id: turn };
+            if (!await hub.pin(id, target)) return;
+            if (!available() || turn !== this.currentTurn || this.yieldingTurn === turn) {
+                await hub.report(id, 'release', target);
+                return;
+            }
+            const result = await this.queue.steer(id, turn, input);
+            if (!result.steered && !result.indeterminate && this.queue.state(id) !== 'consumed') {
+                await hub.report(id, 'release', target);
+            }
+        } catch (error) {
+            this.nextIdlePoll = Date.now() + 2000;
+            logger.debug('[Hamlet] Inbox delivery', error);
+        } finally { this.polling = false; }
     }
     private alive(): void {
+        void this.reportReceipts();
         void this.pollInbox();
         this.publishSteering();
         this.publishPlan();
@@ -362,10 +488,10 @@ export class SharedCodexRoot {
         if (method === 'thread/queue/changed') await this.queue.reconcile();
         await this.projection.notification(method, params, modelAtReceipt); this.alive();
     }
-    async readThread(threadId = this.threadId): Promise<Record<string, unknown>> {
+    async readThread(threadId = this.threadId, target?: string): Promise<Record<string, unknown>> {
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
         if (thread.historyMode === 'paginated' || thread.historyMode === 'legacy') {
-            thread.turns = await readPagedTurns(this.client, threadId);
+            thread.turns = await readPagedTurns(this.client, threadId, target);
         } else thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
         return thread;
     }
@@ -550,6 +676,10 @@ export class SharedCodexRoot {
                 try { return await pending; } finally { this.controls.delete(pending); }
             });
         } };
+        if (this.hamlet) rpc.registerHandler(RPC_METHODS.HamletInboxDue, async () => {
+            await this.pollInbox(true);
+            return { ok: true };
+        });
         if (this.hamlet) rpc.registerHandler(RPC_METHODS.HamletControlTurn, async raw => {
             const { turn_id, batch } = raw as { turn_id: string; batch?: HamletBatch };
             if (this.reconnecting || !this.client.isInitialized()) throw new Error('Codex disconnected');

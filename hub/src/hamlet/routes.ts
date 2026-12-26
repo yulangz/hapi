@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises'
 import { join, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { hamletTools, mainAgentPrompt, AgentConfig, type HamletTool } from '@hamlet/protocol/hamlet'
+import { HamletSteerTarget, hamletTools, mainAgentPrompt, AgentConfig, type HamletTool } from '@hamlet/protocol/hamlet'
 import { getConfiguration } from '../configuration'
 import { readSettings } from '../config/settings'
 import type { SyncEngine } from '../sync/syncEngine'
@@ -132,11 +132,30 @@ export function hamletRoutes(get: () => SyncEngine | null) {
         }
         return c.json(batch)
     })
+    app.post('/inbox/due', c => c.json(get()!.hamlet.store.claimDue(c.get('actor').id, Date.now())))
+    app.post('/inbox/:result/:batch', async c => {
+        const service = get()!.hamlet
+        const agent = c.get('actor').id
+        const batch = c.req.param('batch')
+        switch (c.req.param('result')) {
+            case 'pin': return c.json({ ok: service.store.deliveries.pin(agent, batch, HamletSteerTarget.parse(await c.req.json())) })
+            case 'delivered': service.confirmInbox(agent, batch); break
+            case 'uncertain': service.store.deliveries.uncertain(agent, batch); break
+            case 'release': {
+                const body = await c.req.text()
+                service.store.release(agent, batch, body ? HamletSteerTarget.parse(JSON.parse(body)) : undefined)
+                break
+            }
+            default: return c.json({ error: 'Unknown inbox result' }, 400)
+        }
+        return c.json({ ok: true })
+    })
     app.post('/ack/:batch', (c) => {
         const service = get()!.hamlet
         const agent = c.get('actor').id
         const batch = c.req.param('batch')
         if (batch.startsWith('hamlet:steer:')) service.recordInputs(agent, service.store.batchEvents(agent, batch))
+        else if (batch.startsWith('hamlet:due:')) service.confirmInbox(agent, batch)
         else service.acknowledgeInbox(agent, batch)
         return c.json({ ok: true })
     })
