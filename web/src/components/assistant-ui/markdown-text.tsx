@@ -47,12 +47,9 @@ import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 // remarkFilePathLinks runs last to convert file paths → links after all other
 // transforms have settled.
 //
-// remarkMath is configured with `singleDollarTextMath: false` so that prose
-// containing currency amounts (e.g. "$200/mo ... $80 bill") is not garbled
-// into KaTeX output. Block math `$$...$$` (on its own line) still works.
-// This matches GitHub-flavored markdown behavior. The option lives on the
-// shared TAIL so both MARKDOWN_PLUGINS (default) and MARKDOWN_PLUGINS_WITH_BREAKS
-// (user-prompt rendering with hard breaks) inherit the fix.
+// Leave broad single-dollar parsing disabled so amounts like "$200/mo ... $80"
+// stay literal. The shared bracket plugin handles tightly paired formulas
+// with mathematical content and normalizes standalone double-dollar lines.
 const MARKDOWN_PLUGIN_TAIL_HEAD = [
     remarkNonHttpsAutolink,
     remarkStripCjkAutolink,

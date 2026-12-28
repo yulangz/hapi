@@ -98,7 +98,10 @@ function findClosingMarkdownBracket(source: string, start: number, end: number):
 
 function markMarkdownMetadataRanges(source: string, node: MarkdownNode, mask: ProtectedMask): void {
     const offsets = getNodeOffsets(node)
-    if (offsets && SOURCE_OPAQUE_NODE_TYPES.has(node.type)) {
+    // Autolinks have no bracketed label. Rewriting their text would also
+    // rewrite the URL when we parse the placeholder source.
+    if (offsets && (SOURCE_OPAQUE_NODE_TYPES.has(node.type)
+        || (node.type === 'link' && source[offsets.start] !== '['))) {
         markProtectedRange(mask, offsets.start, offsets.end)
     }
 
@@ -225,53 +228,42 @@ function stripLinePrefix(value: string, prefix: string): string {
     return value.replace(new RegExp(`(\\r?\\n)${escapedPrefix}`, 'gu'), '$1')
 }
 
-function findBracketMathMatches(source: string, mask: ProtectedMask): BracketMathMatch[] {
+// Keep blanket single-dollar parsing off. Only accept a tight pair around a
+// TeX command, a variable or a simple expression, never a price or shell word.
+export function isSingleDollarMath(source: string, start: number, end: number): boolean {
+    if (end <= start + 1) return false
+    if (/[\w$]/u.test(source[start - 1] ?? '') || /[\w$]/u.test(source[end + 1] ?? '')) return false
+    const value = source.slice(start + 1, end)
+    if (/^\s|\s$|[\r\n]|\\[()[\]]/u.test(value)) return false
+    if (/\\[a-zA-Z]+/u.test(value)) return true
+    if (/^[a-zA-Z]$/u.test(value)) return true
+    // Words with hyphens or underscores are often skill names or shell
+    // variables. Allow multi-letter terms with stronger notation (E=mc^2).
+    if (/[a-zA-Z]{2}/u.test(value) && !/[=^]|_\{/u.test(value)) return false
+    return /^[a-zA-Z0-9 (){}.+*/^_=-]+$/u.test(value)
+        && /[a-zA-Z0-9)}]\s*[+*/^_=-]\s*[a-zA-Z0-9({]/u.test(value)
+}
+
+function findMathMatches(source: string, mask: ProtectedMask): BracketMathMatch[] {
     const matches: BracketMathMatch[] = []
-    let cursor = 0
+    const opening = /\\(?:\[|\()|\$/gu
+    let match: RegExpExecArray | null
+    while ((match = opening.exec(source))) {
+        const start = match.index
+        const delimiter = match[0]
+        if (isProtected(mask, start, delimiter.length) || !isUnescapedDelimiter(source, start)) continue
 
-    while (cursor < source.length) {
-        const displayStart = findNextDelimiter(source, '\\[', cursor, mask)
-        const inlineStart = findNextDelimiter(source, '\\(', cursor, mask)
-
-        let start = -1
-        let kind: MathKind | null = null
-        if (displayStart >= 0 && (inlineStart < 0 || displayStart < inlineStart)) {
-            start = displayStart
-            kind = 'display'
-        } else if (inlineStart >= 0) {
-            start = inlineStart
-            kind = 'inline'
-        }
-
-        if (start < 0 || kind === null) break
-
-        const openingLength = 2
-        const closingDelimiter = kind === 'display' ? '\\]' : '\\)'
-        const closingStart = findClosingDelimiter(source, closingDelimiter, start + openingLength, mask)
-        if (closingStart < 0) {
-            cursor = start + openingLength
-            continue
-        }
+        const kind = delimiter === '\\[' ? 'display' : 'inline'
+        const closingDelimiter = delimiter === '$' ? '$' : kind === 'display' ? '\\]' : '\\)'
+        const closingStart = findClosingDelimiter(source, closingDelimiter, opening.lastIndex, mask)
+        if (closingStart < 0) continue
+        if (delimiter === '$' && !isSingleDollarMath(source, start, closingStart)) continue
 
         const continuationPrefix = getMarkdownContainerPrefix(source, start)
-        const value = stripLinePrefix(
-            source.slice(start + openingLength, closingStart),
-            continuationPrefix
-        ).trim()
-        if (value.length > 0) {
-            matches.push({
-                continuationPrefix,
-                end: closingStart + closingDelimiter.length,
-                kind,
-                start,
-                value,
-            })
-            cursor = closingStart + closingDelimiter.length
-        } else {
-            cursor = closingStart + closingDelimiter.length
-        }
+        const value = stripLinePrefix(source.slice(opening.lastIndex, closingStart), continuationPrefix).trim()
+        opening.lastIndex = closingStart + closingDelimiter.length
+        if (value) matches.push({ continuationPrefix, end: opening.lastIndex, kind, start, value })
     }
-
     return matches
 }
 
@@ -340,7 +332,7 @@ function makeSourcePlaceholder(source: string, match: BracketMathMatch, token: s
 }
 
 function prepareBracketMathSource(source: string, tree: MarkdownNode): { source: string; placeholders: PlaceholderMap } | null {
-    const matches = findBracketMathMatches(source, getProtectedMarkdownRanges(source, tree))
+    const matches = findMathMatches(source, getProtectedMarkdownRanges(source, tree))
     if (matches.length === 0) return null
 
     const placeholders: PlaceholderMap = new Map()
@@ -457,11 +449,32 @@ function splitParagraphAroundDisplayMath(node: MarkdownNode): MarkdownNode[] | n
     return blocks
 }
 
-function transformContainer(node: MarkdownNode, placeholders: PlaceholderMap): void {
+function transformContainer(node: MarkdownNode, placeholders: PlaceholderMap, source: string): void {
     if (!node.children) return
 
     const children: MarkdownNode[] = []
-    for (const child of node.children) {
+    for (const [index, child] of node.children.entries()) {
+        // remark-math parses same-line double dollars as inlineMath. Promote
+        // only a formula occupying its own line, including in lists/quotes.
+        if (child.type === 'inlineMath' && node.type === 'paragraph' && child.value) {
+            const before = node.children[index - 1]
+            const after = node.children[index + 1]
+            if ((!before || (before.type === 'text' && /\n[ \t]*$/u.test(before.value ?? '')))
+                && (!after || (after.type === 'text' && /^[ \t]*\r?\n/u.test(after.value ?? '')))) {
+                children.push(createMathNode('display', child.value))
+                continue
+            }
+        }
+        // A streaming opener such as $$x^2 is parsed as a fence with metadata
+        // and an empty body. Keep the original text visible until it closes.
+        if (child.type === 'math' && !child.value) {
+            const offsets = getNodeOffsets(child)
+            const raw = offsets && source.slice(offsets.start, offsets.end)
+            if (raw && /^\$\$[^$\r\n]*$/u.test(raw)) {
+                children.push({ type: 'paragraph', children: [{ type: 'text', value: raw }] })
+                continue
+            }
+        }
         if (OPAQUE_NODE_TYPES.has(child.type)) {
             if (typeof child.value === 'string') {
                 child.value = restorePlaceholders(child.value, placeholders)
@@ -476,7 +489,7 @@ function transformContainer(node: MarkdownNode, placeholders: PlaceholderMap): v
             continue
         }
 
-        transformContainer(child, placeholders)
+        transformContainer(child, placeholders, source)
         const splitParagraph = child.type === 'paragraph'
             ? splitParagraphAroundDisplayMath(child)
             : null
@@ -496,7 +509,7 @@ function restorePlaceholdersInContainer(node: MarkdownNode, placeholders: Placeh
     }
 }
 
-/** Convert TeX bracket delimiters before Markdown escape handling loses them. */
+/** Protect bracket and conservative single-dollar math before Markdown formatting. */
 export default function remarkLatexBracketMath(this: Processor) {
     const processor = this
     return (tree: MarkdownNode, file: MarkdownFile): void => {
@@ -504,7 +517,7 @@ export default function remarkLatexBracketMath(this: Processor) {
 
         // Markdown parses `K^*` as emphasis and a line containing only `=` as
         // a setext heading before a normal transformer can inspect the source.
-        // Replace each bracket-delimited formula with private-use tokens, parse
+        // Replace each matched formula with private-use tokens, parse
         // the safe source, then restore the formula as an AST math node. A
         // token on empty formula lines keeps Markdown from splitting a match.
         const source = repairMarkdownTables(file.value)
@@ -512,10 +525,10 @@ export default function remarkLatexBracketMath(this: Processor) {
             ? tree
             : processor.parse(source) as MarkdownNode
         const prepared = prepareBracketMathSource(source, sourceTree)
-        if (!prepared) return
+        if (!prepared && !source.includes('$$')) return
 
-        const reparsedTree = processor.parse(prepared.source) as MarkdownNode
-        transformContainer(reparsedTree, prepared.placeholders)
-        Object.assign(tree, reparsedTree)
+        const result = prepared ? processor.parse(prepared.source) as MarkdownNode : tree
+        transformContainer(result, prepared?.placeholders ?? new Map(), prepared?.source ?? source)
+        if (prepared) Object.assign(tree, result)
     }
 }
