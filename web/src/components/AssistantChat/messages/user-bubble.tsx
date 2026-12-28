@@ -2,6 +2,7 @@ import type { MessageStatus } from '@/types/api'
 import { LazyRainbowText } from '@/components/LazyRainbowText'
 import { SparklesIcon } from '@/components/ToolCard/icons'
 import { cn } from '@/lib/utils'
+import { isSingleDollarMath } from '@/lib/remark-latex-bracket-math'
 
 const LEADING_DIRECTIVE_REGEX = /^([$\/][a-z0-9][\w-]*)(?=\s|$)/i
 
@@ -23,6 +24,9 @@ export function extractLeadingDirectives(text: string): { directives: string[]; 
     while (rest.length > 0) {
         const match = rest.match(LEADING_DIRECTIVE_REGEX)
         if (!match) break
+        // A price or the first term of a spaced equation is not a skill.
+        if (match[1].startsWith('$') && (/^\$\d+$/u.test(match[1])
+            || isSingleDollarMath(rest, 0, rest.indexOf('$', 1)))) break
 
         directives.push(match[1])
         rest = rest.slice(match[0].length).trimStart()

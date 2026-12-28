@@ -389,6 +389,77 @@ t_s\approx\frac{4}{0.5\times3}
         expect(html).not.toContain('\uE000')
     })
 
+    it.each(pluginVariants)('renders dollar and bracket formulas together in %s', (_, plugins) => {
+        const markdown = String.raw`行内 $\mathrm{RMS}(\Delta W)/\mathrm{LR}$ 和 $$x^2$$。
+$$y^2$$
+下一段 \(a+b\)
+
+\[ \mathrm{RMS}(O)=\frac{1}{\sqrt{\max(m,n)}} \]
+
+$$
+E=mc^2
+$$`
+        const html = render(markdown, plugins)
+        expect(html.match(/class="katex"/g)).toHaveLength(6)
+        expect(html.match(/class="katex-display"/g)).toHaveLength(3)
+        expect(html).toContain(String.raw`<annotation encoding="application/x-tex">\mathrm{RMS}(\Delta W)/\mathrm{LR}</annotation>`)
+        expect(html).not.toContain('katex-error')
+        expect(html).not.toContain('$$')
+    })
+
+    it('distinguishes display lines from double dollars in a sentence', () => {
+        expect(render('$$x^2$$')).toContain('class="katex-display"')
+        expect(render('> $$x^2$$')).toContain('class="katex-display"')
+        const inline = render('$$x^2$$ and $$y^2$$')
+        expect(inline.match(/class="katex"/g)).toHaveLength(2)
+        expect(inline).not.toContain('katex-display')
+        expect(inline).toContain(' and ')
+    })
+
+    it('preserves incomplete streaming text until the closing dollars arrive', () => {
+        for (const text of ['$$', '$$x^2', '$$x^2$', '$x^2']) {
+            expect(render(text)).toContain(text)
+            expect(render(text)).not.toContain('class="katex"')
+        }
+        expect(render('$$x^2$$')).toContain('class="katex-display"')
+    })
+
+    it.each(['x', 'E=mc^2', 'x_{ij}', 'x + y', 'a_i', 'a+b=c'])('recognizes the inline expression %s', (formula) => {
+        const html = render('$' + formula + '$')
+        expect(html).toContain('class="katex"')
+        expect(html).not.toContain('katex-display')
+    })
+
+    it('keeps prices literal even alongside single dollar formulas', () => {
+        const html = render('从 $5 到 $10，$x^2$ 和 $a_i$，$200/mo + $80，$a+b=c$。')
+        expect(html.match(/class="katex"/g)).toHaveLength(3)
+        expect(html).toContain('从 $5 到 $10')
+        expect(html).toContain('$200/mo + $80')
+    })
+
+    it.each([
+        'The fee is $5-$10, $5/$10 or $200/mo and $80.',
+        'US$5.00, $1,200.50，另加$90，折扣$10。',
+        'https://example.org/$x^2$',
+        'echo $HOME $PATH $FOO_BAR $1 $2',
+        'Keep $FOO_BAR$ and $deep-interview$ literal',
+        'Not $plain words$ or $123$ or $ unmatched',
+        'Use `$x^2$` and `$$x^2$$` here.',
+        '```latex\n$\\alpha$\n$$x^2$$\n```',
+        String.raw`Literal \$x^2\$ and \$\$y^2\$\$`,
+        '[literal](https://example.com/$x^2$) and ![$x^2$](test.png)',
+    ])('does not parse prose, code or metadata as math: %s', (source) => {
+        const html = render(source)
+        expect(html).not.toContain('class="katex"')
+        expect(html).not.toContain('\uE000')
+    })
+
+    it('never pairs a price across bracket math with the next formula', () => {
+        const html = render('价格 $5，及\\(\\alpha\\)，$\\beta$。')
+        expect(html).toContain('价格 $5')
+        expect(html.match(/class="katex"/g)).toHaveLength(2)
+    })
+
     it('keeps currency prose literal while preserving existing dollar math', () => {
         const currency = render('The plan is $200/mo and the bill is $80.')
         expect(currency).not.toContain('class="katex"')

@@ -23,6 +23,10 @@ describe('extractLeadingDirectives', () => {
         })
     })
 
+    it.each(['$5 and $10', '$x + y$ is a sum', '$x = 1$'])('keeps %s in the Markdown body', (body) => {
+        expect(extractLeadingDirectives(body)).toEqual({ directives: [], body })
+    })
+
     it('leaves ordinary text untouched', () => {
         expect(extractLeadingDirectives('plain message')).toEqual({
             directives: [],
