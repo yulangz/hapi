@@ -15,9 +15,10 @@ import type { DshSession } from './session'
 export class DshRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createDshBackend> | null = null
     private permissionHandler: AcpPermissionHandler | null = null
-    private abortController = new AbortController()
+    private readonly abortController = new AbortController()
+    private prompting = false
 
-    constructor(private readonly session: DshSession) {
+    constructor(private readonly session: DshSession, private readonly resumeSessionId?: string) {
         super(process.env.DEBUG ? session.logPath : undefined)
     }
 
@@ -26,7 +27,6 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     async kill(): Promise<void> {
-        if (!this.backend) return
         await this.handleAbort()
     }
 
@@ -46,14 +46,27 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             this.messageBuffer.addMessage(error.message, 'status')
         })
 
-        await backend.initialize()
-        const acpSessionId = await backend.newSession({
-            cwd: this.session.path,
-            // The official DSH ACP composition rejects non-empty MCP servers;
-            // its tools are configured by the DSH server itself.
-            mcpServers: []
-        })
-        this.session.sessionId = acpSessionId
+        let acpSessionId: string
+        try {
+            await backend.initialize()
+            const config = { cwd: this.session.path, mcpServers: [] }
+            acpSessionId = this.resumeSessionId
+                ? await backend.resumeSession({ ...config, sessionId: this.resumeSessionId })
+                : await backend.newSession(config)
+        } catch (error) {
+            // Keep server diagnostics (which can include environment values) out of the transcript.
+            this.session.sendSessionEvent({
+                type: 'message',
+                message: this.resumeSessionId
+                    ? 'DSH resume failed. Check session/resume support, DSH_HOME and the original workspace.'
+                    : 'DSH startup failed. Check the Runner’s Node.js version, ACP command and profile.'
+            })
+            throw error
+        }
+        // dsh-acp-demo uses process-local IDs. Only the persistent ACP profile
+        // advertises session/resume and can safely reattach to an inactive row.
+        if (backend.supportsSessionResume()) this.session.onSessionFound(acpSessionId)
+        else this.session.sessionId = acpSessionId
 
         this.permissionHandler = new AcpPermissionHandler(
             this.session.client,
@@ -67,11 +80,9 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
 
         while (!this.shouldExit) {
             const batch = await this.session.queue.waitForMessagesAndGetAsString(this.abortController.signal)
-            if (!batch) {
-                if (this.abortController.signal.aborted && !this.shouldExit) continue
-                break
-            }
+            if (!batch) break
 
+            this.prompting = true
             this.session.onThinkingChange(true)
             this.messageBuffer.addMessage(batch.message, 'user')
             const prompt: PromptContent[] = [{ type: 'text', text: batch.message }]
@@ -83,6 +94,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
                 this.session.sendSessionEvent({ type: 'message', message: `DSH prompt failed: ${message}` })
                 this.messageBuffer.addMessage(`DSH prompt failed: ${message}`, 'status')
             } finally {
+                this.prompting = false
                 this.session.onThinkingChange(false)
                 await this.permissionHandler?.cancelAll('Prompt finished')
                 if (this.session.queue.size() === 0 && !this.shouldExit) {
@@ -131,19 +143,18 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleAbort(): Promise<void> {
-        if (this.backend && this.session.sessionId) {
-            await this.backend.cancelPrompt(this.session.sessionId)
-        }
+        // A late cancel must not detach the queue waiter or discard a follow-up.
+        if (!this.prompting || !this.backend || !this.session.sessionId) return
+        await this.backend.cancelPrompt(this.session.sessionId)
         await this.permissionHandler?.cancelAll('User aborted')
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' })
-        this.session.queue.reset()
-        this.session.onThinkingChange(false)
-        this.abortController.abort()
-        this.abortController = new AbortController()
         this.messageBuffer.addMessage('Turn aborted', 'status')
     }
 
     private async handleExitFromUi(): Promise<void> {
-        await this.requestExit('exit', () => this.handleAbort())
+        await this.requestExit('exit', () => {
+            this.abortController.abort()
+            return this.handleAbort()
+        })
     }
 }

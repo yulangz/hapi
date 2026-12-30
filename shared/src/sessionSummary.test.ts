@@ -102,6 +102,13 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBe('cursor-session-1')
     })
 
+    it('exposes the persistent DSH id when the ACP server supports resume', () => {
+        const summary = toSessionSummary(makeSession({
+            metadata: { path: '/proj', host: 'local', flavor: 'dsh', dshSessionId: 'native' }
+        }))
+        expect(summary.metadata?.agentSessionId).toBe('native')
+    })
+
     it('does not claim a native resume token for fresh-only DSH ACP', () => {
         const summary = toSessionSummary(makeSession({
             metadata: {

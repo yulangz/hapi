@@ -193,6 +193,12 @@ describe('sessionResume', () => {
         }), 3)).toBe(true)
     })
 
+    it('resumes a persistent DSH session with its own native id', () => {
+        const metadata = { path: '/p', host: 'h', flavor: 'dsh', dshSessionId: 'saved-id' } as const
+        expect(resolveAgentSessionIdFromMetadata(metadata)).toBe('saved-id')
+        expect(inactiveSessionCanResume(makeSession({ metadata }), 3)).toBe(true)
+    })
+
     it('does not infer a DSH resume id from stale cross-flavor metadata', () => {
         expect(resolveAgentSessionIdFromMetadata({
             path: '/p',

@@ -354,6 +354,15 @@ describe('buildCliArgs', () => {
         expect(args).not.toContain('--hapi-session-id')
     })
 
+    it('binds both the original Hub row and the native Kimi session on reopen', () => {
+        const args = buildCliArgs('kimi', {
+            directory: '/tmp', existingSessionId: 'hub-id', resumeSessionId: 'session_native',
+            startingMode: 'remote'
+        }, false)
+        expect(args[args.indexOf('--resume') + 1]).toBe('session_native')
+        expect(args[args.indexOf('--existing-session-id') + 1]).toBe('hub-id')
+    })
+
     it('builds a remote DSH ACP runner command without unsupported policy flags', () => {
         const args = buildCliArgs('dsh', {
             directory: '/tmp',

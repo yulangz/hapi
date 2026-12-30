@@ -348,6 +348,29 @@ export class AcpSdkBackend implements AgentBackend {
         return sessionId;
     }
 
+    supportsSessionResume(): boolean {
+        const capabilities = this.initializeResult?.agentCapabilities?.sessionCapabilities;
+        return isObject(capabilities) && isObject(capabilities.resume);
+    }
+
+    /** Resume without history replay. Do not retry an ambiguous activation or silently create a fresh session. */
+    async resumeSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
+        if (!this.transport || !this.supportsSessionResume()) {
+            throw new Error('ACP server does not advertise session/resume');
+        }
+        const response = await this.transport.sendRequest('session/resume', {
+            sessionId: config.sessionId,
+            cwd: config.cwd,
+            mcpServers: config.mcpServers
+        });
+        if (!isObject(response) || (response.sessionId !== undefined && response.sessionId !== config.sessionId)) {
+            throw new Error('Invalid session/resume response from ACP agent');
+        }
+        this.activeSessionId = config.sessionId;
+        this.captureSessionMetadata(config.sessionId, response);
+        return config.sessionId;
+    }
+
     async loadSession(config: AgentSessionConfig & { sessionId: string }): Promise<string> {
         if (!this.transport) {
             throw new Error('ACP transport not initialized');
