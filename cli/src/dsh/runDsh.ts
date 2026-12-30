@@ -15,6 +15,7 @@ export async function runDsh(opts: {
     startedBy?: 'runner' | 'terminal'
     startingMode?: 'remote'
     existingSessionId?: string
+    resumeSessionId?: string
     workingDirectory?: string
 } = {}): Promise<void> {
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd()
@@ -72,7 +73,7 @@ export async function runDsh(opts: {
         onModeChange: () => {},
         startedBy
     })
-    const launcher = new DshRemoteLauncher(dshSession)
+    const launcher = new DshRemoteLauncher(dshSession, bootstrap.metadata.dshSessionId ?? opts.resumeSessionId)
     sessionRef.current = dshSession
     launcherRef.current = launcher
 

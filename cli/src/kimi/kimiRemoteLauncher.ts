@@ -17,7 +17,8 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     private backend: ReturnType<typeof createKimiBackend> | null = null;
     private permissionHandler: KimiPermissionHandler | null = null;
     private happyServer: { stop: () => void } | null = null;
-    private abortController = new AbortController();
+    private readonly abortController = new AbortController();
+    private prompting = false;
     private displayModel: string | null = null;
     private displayPermissionMode: PermissionMode | null = null;
     private currentBackendModel: string | null = null;
@@ -68,22 +69,19 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
         const acpMcpServers = toAcpMcpServers(mcpServers);
         let acpSessionId: string;
         if (resumeSessionId) {
+            // Resume without replay when supported. A failed restore must not
+            // replace the original agent id with an unrelated fresh session.
+            const config = { sessionId: resumeSessionId, cwd: session.path, mcpServers: acpMcpServers };
             try {
-                acpSessionId = await backend.loadSession({
-                    sessionId: resumeSessionId,
-                    cwd: session.path,
-                    mcpServers: acpMcpServers
-                });
+                acpSessionId = backend.supportsSessionResume()
+                    ? await backend.resumeSession(config)
+                    : await backend.loadSession(config);
             } catch (error) {
-                logger.warn('[kimi-remote] resume failed, starting new session', error);
                 session.sendSessionEvent({
                     type: 'message',
-                    message: 'Kimi resume failed; starting a new session.'
+                    message: 'Kimi resume failed. Check KIMI_CODE_HOME and the original workspace.'
                 });
-                acpSessionId = await backend.newSession({
-                    cwd: session.path,
-                    mcpServers: acpMcpServers
-                });
+                throw error;
             }
         } else {
             acpSessionId = await backend.newSession({
@@ -129,12 +127,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
 
         while (!this.shouldExit) {
             const batch = await session.queue.waitForMessagesAndGetAsString(this.abortController.signal);
-            if (!batch) {
-                if (this.abortController.signal.aborted && !this.shouldExit) {
-                    continue;
-                }
-                break;
-            }
+            if (!batch) break;
 
             if (batch.mode.model && batch.mode.model !== this.currentBackendModel) {
                 if (!backend.setModel || this.setModelSupported === false) {
@@ -177,6 +170,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                 text: batch.message
             }];
 
+            this.prompting = true;
             session.onThinkingChange(true);
 
             try {
@@ -193,6 +187,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                 });
                 messageBuffer.addMessage(`Kimi prompt failed: ${errorMessage}`, 'status');
             } finally {
+                this.prompting = false;
                 session.onThinkingChange(false);
                 await this.permissionHandler?.cancelAll('Prompt finished');
                 if (session.queue.size() === 0 && !this.shouldExit) {
@@ -314,16 +309,11 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleAbort(): Promise<void> {
-        const backend = this.backend;
-        if (backend && this.session.sessionId) {
-            await backend.cancelPrompt(this.session.sessionId);
-        }
+        if (this.shouldExit) this.abortController.abort();
+        if (!this.prompting || !this.backend || !this.session.sessionId) return;
+        await this.backend.cancelPrompt(this.session.sessionId);
         await this.permissionHandler?.cancelAll('User aborted');
         this.session.sendSessionEvent({ type: 'message', message: 'Session aborted' });
-        this.session.queue.reset();
-        this.session.onThinkingChange(false);
-        this.abortController.abort();
-        this.abortController = new AbortController();
         this.messageBuffer.addMessage('Turn aborted', 'status');
     }
 

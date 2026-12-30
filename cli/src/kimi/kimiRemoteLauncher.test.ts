@@ -3,14 +3,20 @@ import { MessageQueue2 } from '@/utils/MessageQueue2'
 import type { KimiMode } from './types'
 
 const harness = vi.hoisted(() => ({
+    supportsResume: true,
+    newSession: vi.fn(async () => 'kimi-session-1'),
+    resume: vi.fn(async () => 'native'),
+    load: vi.fn(async () => 'native'),
     prompts: [] as unknown[][]
 }))
 
 vi.mock('./utils/kimiBackend', () => ({
     createKimiBackend: vi.fn(() => ({
         initialize: vi.fn(async () => {}),
-        newSession: vi.fn(async () => 'kimi-session-1'),
-        loadSession: vi.fn(async () => 'kimi-session-1'),
+        newSession: harness.newSession,
+        supportsSessionResume: () => harness.supportsResume,
+        resumeSession: harness.resume,
+        loadSession: harness.load,
         setModel: vi.fn(async () => {}),
         prompt: vi.fn(async (_sessionId: string, content: unknown[]) => {
             harness.prompts.push(content)
@@ -73,6 +79,29 @@ function createSession() {
 describe('kimiRemoteLauncher skill lookup instruction', () => {
     afterEach(() => {
         harness.prompts = []
+    })
+
+    it('prefers resume without replay and keeps legacy load support', async () => {
+        for (const persistent of [true, false]) {
+            harness.supportsResume = persistent
+            const session = createSession()
+            session.sessionId = 'native'
+            await kimiRemoteLauncher(session as never, { model: 'kimi-k2' })
+            expect(persistent ? harness.resume : harness.load).toHaveBeenCalledWith({
+                sessionId: 'native', cwd: session.path, mcpServers: []
+            })
+        }
+        harness.supportsResume = true
+    })
+
+    it('does not replace a failed restore with a new Kimi session', async () => {
+        const session = createSession()
+        session.sessionId = 'native'
+        harness.newSession.mockClear()
+        harness.resume.mockRejectedValueOnce(new Error('not available'))
+        await expect(kimiRemoteLauncher(session as never, { model: 'kimi-k2' })).rejects.toThrow('not available')
+        expect(harness.newSession).not.toHaveBeenCalled()
+        expect(session.sessionId).toBe('native')
     })
 
     it('does not prepend skill_lookup instructions onto user turns', async () => {
