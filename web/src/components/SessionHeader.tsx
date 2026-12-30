@@ -1,3 +1,4 @@
+import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useIsMutating, useQueryClient } from '@tanstack/react-query'
 import type { Session } from '@/types/api'
@@ -167,7 +168,8 @@ export function SessionHeader(props: {
         exact: true,
     }) > 0
     const agentFlavor = session.metadata?.flavor ?? null
-    const agentLabel = agentFlavor?.trim() || null
+    const harness = standaloneHarnessLabel(agentFlavor)
+    const agentLabel = harness ?? (agentFlavor?.trim() || null)
     const reasoningEffort = getReasoningEffortForFlavor(
         agentFlavor,
         session.modelReasoningEffort,
@@ -400,7 +402,7 @@ export function SessionHeader(props: {
                         {showMobileMetadata ? (
                             <div className="flex min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-xs text-[var(--app-hint)] sm:hidden">
                                 {headerMetadata.agent && agentLabel ? (
-                                    <span className="inline-flex shrink-0 items-center gap-1">
+                                    <span role={harness ? 'img' : undefined} aria-label={harness} className="inline-flex shrink-0 items-center gap-1">
                                         <AgentFlavorIcon flavor={session.metadata?.flavor} className="h-3.5 w-3.5 shrink-0 -translate-y-px" />
                                         {agentLabel}
                                     </span>
@@ -417,7 +419,7 @@ export function SessionHeader(props: {
                         ) : null}
                         <div className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--app-hint)] sm:flex">
                             {headerMetadata.agent && agentLabel ? (
-                                <span className="inline-flex items-center gap-1">
+                                <span role={harness ? 'img' : undefined} aria-label={harness} className="inline-flex items-center gap-1">
                                     <AgentFlavorIcon flavor={session.metadata?.flavor} className="h-3.5 w-3.5 shrink-0 -translate-y-px" />
                                     {agentLabel}
                                 </span>

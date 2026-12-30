@@ -1,3 +1,4 @@
+import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { getFlavorLabel } from '@hapi/protocol'
 import type { AgentType } from './types'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
@@ -32,7 +33,11 @@ export function AgentSelector(props: {
                             className="accent-[var(--app-link)]"
                         />
                         <AgentFlavorIcon flavor={agentType} className="h-4 w-4 shrink-0" />
-                        <span className="text-sm">{getFlavorLabel(agentType)}</span>
+                        <span className="text-sm">
+                            {agentType === 'dsh'
+                                ? `${getFlavorLabel(agentType)} (DSH)`
+                                : standaloneHarnessLabel(agentType) ?? getFlavorLabel(agentType)}
+                        </span>
                     </label>
                 ))}
             </div>

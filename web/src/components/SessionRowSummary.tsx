@@ -1,3 +1,4 @@
+import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { useMemo } from 'react'
 import type { SessionSummary } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
@@ -136,6 +137,7 @@ export function SessionRowSummary(props: {
     } = props
     const { t } = useTranslation()
     const sessionName = getSessionTitle(s)
+    const harness = standaloneHarnessLabel(s.metadata?.flavor)
     const worktreeLabel = getWorktreeSessionLabel(s)
     const todoProgress = getTodoProgress(s)
     const attention = useMemo(
@@ -167,7 +169,14 @@ export function SessionRowSummary(props: {
         <div className={`flex w-full min-w-0 flex-col gap-1 ${className ?? ''}`}>
             <div className={`grid grid-cols-[minmax(9rem,1fr)_minmax(0,max-content)] items-center gap-2 ${!s.active ? 'opacity-50' : ''}`}>
                 <div className="flex min-w-0 items-center gap-2">
-                    <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-4 w-4 shrink-0 -translate-y-px" />
+                    {harness ? (
+                        <span role="img" aria-label={harness} className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--app-hint)]">
+                            <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-4 w-4" />
+                            {harness}
+                        </span>
+                    ) : (
+                        <AgentFlavorIcon flavor={s.metadata?.flavor} className="h-4 w-4 shrink-0 -translate-y-px" />
+                    )}
                     <div
                         className={`min-w-0 flex-1 truncate text-sm font-medium ${s.active ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
                         title={sessionName}

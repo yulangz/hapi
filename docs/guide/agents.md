@@ -30,6 +30,8 @@ Gemini is no longer launchable: `hapi gemini` is kept as a tombstone command tha
 
 ### ACP
 
+The session list and chat header identify standalone DeepSeek Harness and Kimi Code sessions as **DSH** and **Kimi Code**. Running either CLI inside a Codex session leaves the parent session labeled Codex. The selected model and message payload type do not identify the harness. If the selected machine lacks the requested CLI, choose another machine or explicitly select another agent.
+
 Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAPI backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, and DeepSeek Harness remote sessions all run over ACP. DSH uses `session/resume` when advertised by the ACP profile.
 
 ### Permission modes
