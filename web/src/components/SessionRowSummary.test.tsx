@@ -166,3 +166,24 @@ describe('SessionRowSummary background status', () => {
         expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('New activity')
     })
 })
+
+describe('standalone session labels', () => {
+    it.each([['dsh', 'DSH'], ['kimi', 'Kimi Code']])('identifies %s in both live and archived lists', (flavor, label) => {
+        const row = (active: boolean) => <I18nProvider>
+            <SessionRowSummary session={makeSummary({ active, metadata: { path: '/demo', name: 'codex', flavor } })} />
+        </I18nProvider>
+        const { rerender } = render(row(true))
+        expect(screen.getByText(label)).toBeVisible()
+        expect(screen.getByRole('img', { name: label })).toBeVisible()
+        rerender(row(false))
+        expect(screen.getByText(label)).toBeVisible()
+        expect(screen.getByText('codex')).toBeVisible()
+    })
+
+    it('does not infer a different harness from a Codex session title or model', () => {
+        render(<I18nProvider><SessionRowSummary session={makeSummary({
+            metadata: { path: '/dsh', name: 'Kimi Code evaluation', flavor: 'codex' }, model: 'kimi'
+        })} /></I18nProvider>)
+        expect(screen.queryByRole('img', { name: /Kimi Code|DSH/ })).toBeNull()
+    })
+})

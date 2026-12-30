@@ -1,3 +1,4 @@
+import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { CodexDuplicateSessionGroup, CodexLocalSessionSummary, Machine, PiLocalSessionSummary } from '@/types/api'
@@ -299,13 +300,16 @@ export function NewSession(props: {
         [agentAvailability.agents]
     )
     const selectedAgentAvailable = availableAgents.includes(agent)
+    const standalone = agent === 'dsh' || agent === 'kimi'
 
     useEffect(() => {
         if (agentAvailability.isLoading || agentAvailability.error || availableAgents.length === 0) return
-        if (availableAgents.includes(agent)) return
+        // A machine switch or a late availability update must not silently
+        // launch Codex in place of an explicitly selected standalone harness.
+        if (availableAgents.includes(agent) || standalone) return
         preserveRestoredDraftRef.current = false
         setAgent(availableAgents[0]!)
-    }, [agent, agentAvailability.error, agentAvailability.isLoading, availableAgents])
+    }, [agent, agentAvailability.error, agentAvailability.isLoading, availableAgents, standalone])
     const codexModelsState = useCodexModels({
         api: props.api,
         machineId,
@@ -1643,6 +1647,7 @@ export function NewSession(props: {
                 serviceTier: resolvedServiceTier,
                 collaborationMode: resolvedCollaborationMode,
                 copilotAgentMode: agent === 'copilot' ? copilotAgentMode : undefined,
+                ...(standalone ? { startingMode: 'remote' as const } : {}),
             })
 
 
@@ -1786,6 +1791,10 @@ export function NewSession(props: {
                     <button type="button" className="underline" onClick={agentAvailability.refetch}>
                         {t('button.retry')}
                     </button>
+                </div>
+            ) : !selectedAgentAvailable && standalone ? (
+                <div role="alert" className="px-3 py-2 text-xs text-red-600">
+                    {standaloneHarnessLabel(agent)} · {t('newSession.agentUnavailable')}
                 </div>
             ) : availableAgents.length === 0 ? (
                 <div className="px-3 py-2 text-xs text-red-600">

@@ -229,6 +229,15 @@ pattern = "AgentSwarm"
             sid = result["sessionId"]
         path = "/api/sessions/" + sid
         native = wait_for(lambda: api(path)["session"]["metadata"].get(args.agent + "SessionId"))
+        def check_identity():
+            # The generic ACP message envelope has a historical "codex" type.
+            # Both web views must identify the CLI from the session metadata.
+            detail = api(path)["session"]["metadata"]
+            summary = next(s for s in api("/api/sessions")["sessions"] if s["id"] == sid)["metadata"]
+            assert detail["flavor"] == summary["flavor"] == args.agent
+            assert detail[args.agent + "SessionId"] == summary["agentSessionId"] == native
+
+        check_identity()
         print("Hub", sid, args.agent, native, flush=True)
         send("Use read on source.txt, then write to copy that exact text into result.txt. "
              "Use only those two tools in this directory. Return the copied text verbatim.")
@@ -257,7 +266,7 @@ pattern = "AgentSwarm"
         wait_for(lambda: api(path)["session"]["active"])
         send("Reply only RESUMED followed by a space and the original value from source.txt. Do not use tools.")
         observe("RESUMED " + marker)
-        assert api(path)["session"]["metadata"][args.agent + "SessionId"] == native
+        check_identity()
         assert sum(e["type"] == "tool-call-result" for e in events()) == len(results)
         mode = "error"
         send("Reply exactly ERROR_CASE.")
