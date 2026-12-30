@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
-import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
+import type { HamletChatSource } from '@hamlet/protocol/hamlet'
+import type { HappyChatMessageMetadata, HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import type { Session, SessionMetadataSummary } from '@/types/api'
 import type { ConversationOutlineItem } from '@/chat/outline'
 import { getConversationMessageAnchorId } from '@/chat/outline'
@@ -13,7 +14,7 @@ import {
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
-import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
+import { ExpandedHamletInputs, HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
@@ -287,6 +288,11 @@ export async function locateOutlineTargetMessage(options: LocateOutlineTargetOpt
         }
         target = options.findTarget(anchorId)
     }
+    if (target?.hasAttribute('data-hamlet-folded')) {
+        target.closest('[data-hamlet-group]')?.querySelector('button')?.click()
+        await new Promise(resolve => requestAnimationFrame(resolve))
+        target = options.findTarget(anchorId)
+    }
     return target
 }
 
@@ -391,28 +397,79 @@ const THREAD_MESSAGE_COMPONENTS = {
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.Unstable_MessageById>['components']
 
-/**
- * Render messages by stable id instead of their current array index.
- *
- * Rewind can replace a non-empty transcript with an empty one in a single
- * external-runtime update. Index-based providers may then ask assistant-ui
- * for message 0 while its lookup table is already empty. Stable id providers
- * unmount removed rows without consulting a stale index.
- */
-export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
-    const messageIds = unstable_useThreadMessageIds()
+type HamletRow = { id: string; source: HamletChatSource; text: string }
 
+function HamletInputGroup({ rows, components }: { rows: HamletRow[]; components: ThreadMessageComponents }) {
+    const { t } = useTranslation()
+    const [expanded, setExpanded] = useState(false)
+    const urgent = rows.filter(row => row.source.priority === 'urgent').length
+    const last = rows[rows.length - 1]
+    const preview = [last.source.sender ?? t(`hamlet.input.${last.source.kind}`), last.text.slice(0, 120).trim()]
+        .filter(Boolean).join(' · ')
     return (
-        <>
-            {messageIds.map((messageId) => (
-                <ThreadPrimitive.Unstable_MessageById
-                    key={messageId}
-                    messageId={messageId}
-                    components={components}
-                />
-            ))}
-        </>
+        <div id={`hamlet-group-${rows[0].id}`} data-hamlet-group={rows.length}
+            className="flex min-w-0 flex-col gap-2 scroll-mt-4">
+            <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+                className="w-full min-w-0 cursor-pointer rounded-lg border border-[var(--app-border)] px-3 py-2 text-left text-xs hover:bg-sky-500/5">
+                <span className="flex flex-wrap items-center gap-2 font-semibold">
+                    <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                    {t('hamlet.input.groupCount', { count: rows.length })}
+                    {urgent > 0 && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
+                        {t('hamlet.input.urgentCount', { count: urgent })}
+                    </span>}
+                </span>
+                {!expanded && <span className="mt-1 block truncate opacity-75">{preview}</span>}
+            </button>
+            {expanded ? (
+                <ExpandedHamletInputs.Provider value={true}>
+                    {rows.map(({ id }) => (
+                        <ThreadPrimitive.Unstable_MessageById key={id} messageId={id} components={components} />
+                    ))}
+                </ExpandedHamletInputs.Provider>
+            ) : (
+                // Preserve outline targets without mounting the full transcript or its attachments.
+                <div className="absolute" aria-hidden="true">
+                    {rows.map(({ id }) => <span key={id} id={getConversationMessageAnchorId(id)} data-hamlet-folded />)}
+                </div>
+            )}
+        </div>
     )
+}
+
+/** Group only adjacent, structured Hamlet inputs. Never classify by message text.
+ * Keep the original assistant-ui IDs, including across prepends and reconnects. */
+export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
+    const messages = useAuiState(s => s.thread.messages)
+    const groups = useMemo(() => {
+        const result: (string | HamletRow[])[] = []
+        const seen = new Set<string>()
+        for (const message of messages) {
+            const custom = message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+            const source = message.role === 'user' ? custom?.hamlet : undefined
+            if (!source) {
+                result.push(message.id)
+                continue
+            }
+            const event = custom?.localId
+            if (event && /^hamlet-event:\d+$/.test(event)) {
+                if (seen.has(event)) continue
+                seen.add(event)
+            }
+            const text = message.content.find(part => part.type === 'text')?.text ?? ''
+            const previous = result.at(-1)
+            const row = { id: message.id, source, text }
+            if (Array.isArray(previous)) previous.push(row)
+            else result.push([row])
+        }
+        return result
+    }, [messages])
+    return groups.map(group => {
+        if (Array.isArray(group) && group.length > 1) {
+            return <HamletInputGroup key={group[0].id} rows={group} components={components} />
+        }
+        const id = typeof group === 'string' ? group : group[0].id
+        return <ThreadPrimitive.Unstable_MessageById key={id} messageId={id} components={components} />
+    })
 }
 
 export function ConversationOutlinePanel(props: {

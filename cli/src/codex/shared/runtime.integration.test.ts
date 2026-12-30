@@ -129,6 +129,78 @@ describe.skipIf(process.env.HAMLET_RUN_SHARED_CODEX_TESTS !== '1')('installed Co
             }
         } finally { release(); abort.abort(); await running.catch(() => {}); await rm(home, { recursive: true, force: true }); }
     }, 30_000);
+    it('accepts ordered natural and urgent Hamlet batches on a real legacy thread', async () => {
+        const home = await mkdtemp('/tmp/hamlet-inbox-'); state.home = home;
+        const ch = join(home, 'codex'); await mkdir(ch);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const http = createServer((request, response) => {
+            request.resume();
+            request.on('end', async () => {
+                if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
+                entered.resolve();
+                await release.promise;
+                const id = randomUUID();
+                const events = [{ type: 'response.created', response: { id } },
+                    { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: 'msg_' + id,
+                        content: [{ type: 'output_text', text: 'ACK' }] } },
+                    { type: 'response.completed', response: { id, usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } } }];
+                response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                response.end(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''));
+            });
+        });
+        await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+        const port = (http.address() as { port: number }).port;
+        await writeFile(join(ch, 'config.toml'), `model = "mock-model"\nmodel_provider = "mock"\napproval_policy = "never"\nsandbox_mode = "read-only"\ncheck_for_update_on_startup = false\n[model_providers.mock]\nname = "Isolated mock"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n`);
+        vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
+        const hamlet = await import('@/hamlet/client');
+        const { RPC_METHODS } = await import('@hamlet/protocol/rpcMethods');
+        const client = new hamlet.HamletClient('isolated');
+        vi.spyOn(hamlet, 'forSession').mockReturnValue(client);
+        const natural = 'hamlet:inbox-test';
+        const due = 'hamlet:due:inbox-test';
+        const make = (id: string, texts: string[]) => ({ id, events: texts.map((text, seq) => ({
+            seq, text, sender: 'sender', kind: 'message' as const, group_id: null, created_at: 10, due_at: null, images: [],
+        })) });
+        let acked = false;
+        vi.spyOn(client, 'batch').mockImplementation(async busy => busy ? make(due, ['probe-A', 'probe-B', 'probe-C', 'probe-D']) :
+            acked ? null : make(natural, ['start']));
+        const ack = vi.spyOn(client, 'ack').mockImplementation(async () => { acked = true; });
+        const report = vi.spyOn(client, 'report').mockResolvedValue();
+        const pin = vi.spyOn(client, 'pin').mockResolvedValue(true);
+        const { runSharedRuntime } = await import('./runtime');
+        const ready = Promise.withResolvers<import('./runtime').RuntimeReady>();
+        const abort = new AbortController();
+        const running = runSharedRuntime({ workingDirectory: home }, ready.resolve, abort.signal);
+        let read: CodexAppServerClient | undefined;
+        try {
+            const { runtime, sessionId } = await Promise.race([ready.promise, running.then(() => { throw new Error('early exit'); })]);
+            const threadId = runtime.sessions[sessionId].threadId;
+            const session = state.sessions.get(sessionId)!;
+            await entered.promise;
+            await vi.waitFor(() => expect(report).toHaveBeenCalledWith(natural, 'delivered'));
+            expect(ack).not.toHaveBeenCalled();
+            await session.rpc.get(RPC_METHODS.HamletInboxDue)!({});
+            expect(pin).toHaveBeenCalledWith(due, expect.objectContaining({ thread_id: threadId }));
+            release.resolve();
+            await vi.waitFor(() => expect(report).toHaveBeenCalledWith(due, 'delivered'), { timeout: 10_000 });
+            await vi.waitFor(() => expect(ack).toHaveBeenCalledWith(natural), { timeout: 10_000 });
+            read = new CodexAppServerClient({ endpoint: runtime.endpoint, token: runtime.token });
+            read.setServerRequestHandler(() => {}); await initializeSharedClient(read);
+            const page = record(await read.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'full' }));
+            const turn = record((page.data as unknown[])[0]);
+            const inputs = (turn.items as unknown[]).map(record).filter(item => item.type === 'userMessage');
+            expect(inputs.map(item => item.clientId ?? item.clientUserMessageId)).toEqual([natural, due]);
+            // Legacy history coalesces adjacent text parts into one.
+            const body = (inputs[1].content as unknown[]).map(part => record(part).text).join('');
+            expect(body.match(/probe-[A-D]/g)).toEqual(['probe-A', 'probe-B', 'probe-C', 'probe-D']);
+        } finally {
+            release.resolve(); await read?.disconnect(); abort.abort(); await running.catch(() => {});
+            http.closeAllConnections(); http.close(); vi.restoreAllMocks();
+            await rm(home, { recursive: true, force: true, maxRetries: 3 });
+        }
+    }, 45_000);
+
     it('binds empty roots, exchanges messages, isolates /new, and archives only the selected root', async () => {
         const home = await mkdtemp('/tmp/hamlet-shared-test-'); state.home = home;
         const ch = join(home, 'codex'); const cwd = join(home, 'work'); await mkdir(ch); await mkdir(cwd);

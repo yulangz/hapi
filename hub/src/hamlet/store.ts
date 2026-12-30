@@ -452,8 +452,13 @@ export class HamletStore {
                     const file = this.attachment(attachment_id, agent)!
                     return { id: file.id, name: file.name, mime: file.mime, caption }
                 }
+                // Persist the display hint before ACK removes the live queue row.
+                const priority = kind === 'message' ? this.db.query<Pick<HamletChatSource, 'priority'>, [string, number]>(
+                    'SELECT priority FROM hamlet_message_queue WHERE agent=? AND event=?'
+                ).get(agent, event.seq)?.priority : undefined
                 const source: HamletChatSource = {
                     kind,
+                    ...(priority ? { priority } : {}),
                     sender: event.sender_name ?? (kind === 'message' || kind === 'doorbell' ? event.sender : null),
                     group: event.group_name ?? event.group_id,
                     images: event.images.map(describe),

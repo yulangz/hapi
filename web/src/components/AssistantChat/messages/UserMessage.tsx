@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import type { HamletChatSource } from '@hamlet/protocol/hamlet'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
@@ -11,6 +11,8 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
+
+export const ExpandedHamletInputs = createContext(false)
 
 const inputAccents = {
     initial: 'border-violet-500 bg-violet-500/10',
@@ -31,7 +33,7 @@ function HamletInput({ source, text, elementId, collapsible }: {
     const [expanded, setExpanded] = useState(false)
     const visible = !collapsible || expanded
     const attachments = [...source.images, ...(source.files ?? [])]
-    const label = [t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')
+    const label = [source.priority === 'urgent' && t('hamlet.input.urgentCount', { count: 1 }), t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')
 
     return (
         <>
@@ -61,6 +63,7 @@ function HamletInput({ source, text, elementId, collapsible }: {
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
+    const inExpandedGroup = useContext(ExpandedHamletInputs)
     const { t } = useTranslation()
     const role = useAuiState((s) => s.message.role)
     const messageId = useAuiState((s) => s.message.id)
@@ -133,7 +136,7 @@ export function HappyUserMessage() {
             <MessagePrimitive.Root id={elementId} data-hamlet-message-role="user" data-hamlet-input={source.kind}
                 className="happy-message flex flex-col items-start scroll-mt-4">
                 <HamletInput key={messageId} source={source} text={text} elementId={elementId}
-                    collapsible={ctx.hamletMain === true} />
+                    collapsible={ctx.hamletMain === true && !inExpandedGroup} />
             </MessagePrimitive.Root>
         )
     }

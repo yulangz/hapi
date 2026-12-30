@@ -70,6 +70,7 @@ export class SharedCodexRoot {
     private readonly hamlet?: HamletClient;
     private readonly currentInputs = new Map<string, HamletTurn['inputs'][number]>();
     private polling = false;
+    private inboxProbe?: { id: string; cursor?: string; running: boolean; retryAt: number };
     private readonly pendingReceipts = new Set<string>();
     private reporting = false;
     private nextReport = 0;
@@ -352,6 +353,47 @@ export class SharedCodexRoot {
         await this.hamlet!.report(id, 'release', target);
     }
 
+    // queue/changed can precede turn/started and userMessage by an entire
+    // compaction. An absent queue row is not negative evidence. Probe only
+    // for this ID, without holding the poll lock or replaying the transcript.
+    private probeInbox(id: string): void {
+        if (this.inboxProbe?.id !== id) this.inboxProbe = { id, running: false, retryAt: 0 };
+        const probe = this.inboxProbe;
+        if (probe.running || Date.now() < probe.retryAt) return;
+        const valid = () => this.inboxProbe === probe && this.queue.state(id) !== 'consumed'
+            && !this.closed && !this.stopping && !this.reconnecting && this.client.isInitialized();
+        probe.running = true;
+        const check = async () => {
+            // Always revisit the head for delayed commits. Advance one older
+            // page per check for a dropped event followed by other user turns.
+            for (const cursor of probe.cursor ? [undefined, probe.cursor] : [undefined]) {
+                if (!valid()) return;
+                const page = record(await this.client.request('thread/turns/list', {
+                    threadId: this.threadId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'full'
+                }));
+                if (!valid() || !Array.isArray(page.data)) return;
+                for (const value of page.data) {
+                    const turn = record(value);
+                    if (!string(turn.id) || !Array.isArray(turn.items)) continue;
+                    if (!turn.items.map(record).some(item => item.type === 'userMessage' &&
+                        (item.clientId ?? item.clientUserMessageId) === id)) continue;
+                    await this.queue.committed(id);
+                    this.nextIdlePoll = 0;
+                    this.pendingReceipts.add(id);
+                    void this.reportReceipts();
+                    return;
+                }
+                if (!probe.cursor || cursor) probe.cursor = string(page.nextCursor);
+            }
+        };
+        void check().catch(error => {
+            probe.cursor = undefined;
+            logger.debug('[Hamlet] Inbox history probe', error);
+        }).finally(() => {
+            probe.running = false;
+            probe.retryAt = Date.now() + 5_000;
+        });
+    }
     private async pollInbox(due = false): Promise<void> {
         const hub = this.hamlet;
         const turn = this.currentTurn;
@@ -363,10 +405,12 @@ export class SharedCodexRoot {
             const batch = await hub.batch(Boolean(turn));
             if (!batch || !available()) return;
             const { id } = batch;
+            if (this.inboxProbe?.id !== id) this.inboxProbe = undefined;
             const forced = id.startsWith('hamlet:due:');
             const state = this.queue.state(id);
             if (state === 'consumed') {
-                if (forced || turn) await hub.report(id, 'delivered');
+                this.inboxProbe = undefined;
+                if (forced || turn || this.currentTurn) await hub.report(id, 'delivered');
                 else await hub.ack(id);
                 return;
             }
@@ -378,13 +422,9 @@ export class SharedCodexRoot {
             if (state === 'unknown' || state === 'submitted' || batch.uncertain) {
                 // Unpinned native queue submissions cannot be disproved by a
                 // missing history item. Retry positive reconciliation periodically.
-                this.nextIdlePoll = Date.now() + 30_000;
+                this.nextIdlePoll = Date.now() + 5_000;
                 if (!batch.uncertain) await hub.report(id, 'uncertain');
-                await this.refresh();
-                if (this.queue.state(id) === 'consumed') {
-                    this.nextIdlePoll = 0;
-                    await hub.report(id, 'delivered');
-                }
+                if (available()) this.probeInbox(id);
                 return;
             }
             if (batch.reconcile_only || forced !== Boolean(turn) || (forced && state === 'rejected')) {
