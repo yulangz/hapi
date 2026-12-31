@@ -185,6 +185,7 @@ function areGeneratedImageBlocksEqual(left: GeneratedImageBlock, right: Generate
         && left.createdAt === right.createdAt
         && left.imageId === right.imageId
         && left.fileName === right.fileName
+        && left.title === right.title
         && left.mimeType === right.mimeType
         && areInlineMediaSourcesEqual(left.source, right.source)
         && left.meta === right.meta

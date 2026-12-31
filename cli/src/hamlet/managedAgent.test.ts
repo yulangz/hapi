@@ -92,6 +92,23 @@ it('includes the model policy for every managed session and keeps it out of ordi
     expect(managedTools.doorbell_create.safeParse({ name: 'w', script: 'x', max_rings: 0 }).success).toBe(false)
 })
 
+it.each(['Release Notes', 'Notes.pdf', '  ', undefined])('keeps the attachment name separate from display_media title %s', async title => {
+    const client = new HamletClient('fixture')
+    const ref = { attachment_id: 'item', name: '发布说明.tar.gz', mime: 'application/octet-stream' }
+    client.fetch = vi.fn(async () => Response.json(ref))
+    const sendAgentMessage = vi.fn()
+    let display!: (args: unknown) => Promise<unknown>
+    client.register({
+        registerTool(name: string, _spec: unknown, handler: typeof display) {
+            if (name === 'display_media') display = handler
+        },
+    } as never, { sendAgentMessage } as never, '/work')
+    await display({ source: { attachment_id: ref.attachment_id }, title })
+    expect(sendAgentMessage).toHaveBeenCalledWith(expect.objectContaining({
+        imageId: 'hamlet:item', fileName: ref.name, title: title?.trim() || null,
+    }))
+})
+
 it('points the managed tools to the bundled guide and retires only the old Runner copy', async () => {
     const guide = join(runtimePath(), 'skills', 'hamlet-agent', 'SKILL.md')
     const contents = await readFile(guide, 'utf8')

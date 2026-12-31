@@ -16,6 +16,7 @@ import type { MessageDeliveryMode, MessagesResponse, QueuedStateResponse } from 
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
+import { restoreDisplayMediaName } from '../hamlet/displayMedia'
 import { EventPublisher } from './eventPublisher'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
@@ -49,8 +50,12 @@ function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage
     }
 }
 
-function toVisibleDecryptedMessages(messages: StoredMessageForDelivery[]): DecryptedMessage[] {
-    return messages.filter(isWebVisibleStoredMessage).map(toDecryptedMessage)
+function toVisibleDecryptedMessages(store: Store, messages: StoredMessageForDelivery[]): DecryptedMessage[] {
+    return messages.filter(isWebVisibleStoredMessage).map(row => {
+        const message = toDecryptedMessage(row)
+        message.content = restoreDisplayMediaName(store, row.sessionId, message.content)
+        return message
+    })
 }
 
 function jsonByteLength(value: unknown): number {
@@ -189,7 +194,7 @@ export class MessageService {
 
     getMessages(sessionId: string, limit: number = 200): DecryptedMessage[] {
         const stored = this.store.messages.getMessages(sessionId, limit)
-        return toVisibleDecryptedMessages(stored)
+        return toVisibleDecryptedMessages(this.store, stored)
     }
 
     getQueuedState(sessionId: string, localIds: string[]): QueuedStateResponse {
@@ -329,7 +334,7 @@ export class MessageService {
             return at !== 0 ? at : a.seq - b.seq
         })
 
-        let messages = toVisibleDecryptedMessages(stored)
+        let messages = toVisibleDecryptedMessages(this.store, stored)
 
         // The cursor is the oldest row in the actual position-ordered page (pageRows[0]).
         // Out-of-band queued rows are not part of the cursor — they are pinned to
@@ -360,7 +365,7 @@ export class MessageService {
                 const at = (a.invokedAt ?? a.createdAt) - (b.invokedAt ?? b.createdAt)
                 return at !== 0 ? at : a.seq - b.seq
             })
-            messages = toVisibleDecryptedMessages(stored)
+            messages = toVisibleDecryptedMessages(this.store, stored)
 
             oldest = pageRows[0] ?? null
             oldestSeq = oldest?.seq ?? null
@@ -435,7 +440,7 @@ export class MessageService {
         const hasMore = last !== null && comparePosition(nextAfter, snapshotHead) < 0
 
         return {
-            messages: toVisibleDecryptedMessages(pageRows),
+            messages: toVisibleDecryptedMessages(this.store, pageRows),
             page: {
                 direction: 'after',
                 limit,

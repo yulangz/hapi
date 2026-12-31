@@ -560,6 +560,8 @@ export default {
   'media.displayed.video': '展示视频',
   'media.displayed.audio': '展示音频',
   'media.displayed.file': '展示文件',
+  'media.displayed.prepareDownload': '准备下载',
+  'media.displayed.download': '下载',
   'media.displayed.header': '{label}：{fileName}',
   'media.displayed.unavailable': '{label}不可用：{error}',
 

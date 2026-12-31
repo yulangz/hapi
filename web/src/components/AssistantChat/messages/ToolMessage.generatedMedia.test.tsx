@@ -8,6 +8,8 @@ import type { HappyChatContextValue } from '@/components/AssistantChat/context'
 
 function renderCard(options: {
     mimeType: string | null
+    fileName?: string
+    title?: string
     locale?: 'en' | 'zh-CN'
     getGeneratedImageBlob?: ReturnType<typeof vi.fn>
 }) {
@@ -43,7 +45,8 @@ function renderCard(options: {
                         localId: null,
                         createdAt: 1,
                         imageId: 'img-1',
-                        fileName: 'clip.mp4',
+                        fileName: options.fileName ?? 'clip.mp4',
+                        title: options.title,
                         mimeType: options.mimeType,
                     }}
                 />
@@ -103,6 +106,24 @@ describe('GeneratedImageCard video fetch', () => {
         await waitFor(() => {
             expect(document.querySelector('audio[controls]')).toBeInTheDocument()
         })
+    })
+
+    it('shows the original filename before preparation and downloads it independently of the title', async () => {
+        const fileName = '数据汇总-' + 'example'.repeat(18) + '.tar.gz'
+        const title = 'Release 1.2.pdf'
+        const { getGeneratedImageBlob } = renderCard({ mimeType: 'application/octet-stream', title, fileName, locale: 'zh-CN' })
+        expect(screen.getByText(title)).toBeVisible()
+        expect(screen.getByText('展示文件：' + fileName)).toBeVisible()
+        expect(getGeneratedImageBlob).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: '准备下载' }))
+        expect(await screen.findByRole('link', { name: '下载 ' + fileName })).toHaveAttribute('download', fileName)
+        expect(screen.getByText(title)).toBeVisible()
+        expect(screen.getByText('展示文件：' + fileName)).toBeVisible()
+    })
+
+    it('does not duplicate a title equal to the filename', () => {
+        renderCard({ mimeType: 'text/markdown', title: 'notes.md', fileName: 'notes.md' })
+        expect(screen.getAllByText(/notes\.md/)).toHaveLength(1)
     })
 
     it('loads unknown files on demand and renders a download link', async () => {
