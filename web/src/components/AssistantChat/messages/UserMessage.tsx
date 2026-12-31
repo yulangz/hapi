@@ -12,7 +12,11 @@ import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions } from '@/components/AssistantChat/messages/MessageActions'
 import { useTranslation } from '@/lib/use-translation'
 
-export const ExpandedHamletInputs = createContext(false)
+export const HamletInputExpansion = createContext<{
+    grouped: boolean
+    expanded: boolean
+    toggle: () => void
+} | null>(null)
 
 const inputAccents = {
     initial: 'border-violet-500 bg-violet-500/10',
@@ -30,7 +34,10 @@ function HamletInput({ source, text, elementId, collapsible }: {
     collapsible: boolean
 }) {
     const { t } = useTranslation()
-    const [expanded, setExpanded] = useState(false)
+    const expansion = useContext(HamletInputExpansion)
+    const [open, setOpen] = useState(false)
+    const expanded = expansion?.expanded ?? open
+    const toggle = expansion?.toggle ?? (() => setOpen(value => !value))
     const visible = !collapsible || expanded
     const attachments = [...source.images, ...(source.files ?? [])]
     const label = [source.priority === 'urgent' && t('hamlet.input.urgentCount', { count: 1 }), t(`hamlet.input.${source.kind}`), source.sender, source.group].filter(Boolean).join(' · ')
@@ -39,7 +46,7 @@ function HamletInput({ source, text, elementId, collapsible }: {
         <>
             <div className={`min-w-0 max-w-[92%] rounded-r-lg border-l-2 px-3 py-2 ${inputAccents[source.kind]}`}>
                 {collapsible ? (
-                    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+                    <button type="button" aria-expanded={expanded} onClick={toggle}
                         className="block w-full cursor-pointer break-words text-left text-xs font-semibold">
                         <span aria-hidden="true">{expanded ? '▾' : '▸'} </span>{label}
                     </button>
@@ -63,7 +70,7 @@ function HamletInput({ source, text, elementId, collapsible }: {
 
 export function HappyUserMessage() {
     const ctx = useHappyChatContext()
-    const inExpandedGroup = useContext(ExpandedHamletInputs)
+    const inExpandedGroup = useContext(HamletInputExpansion)?.grouped
     const { t } = useTranslation()
     const role = useAuiState((s) => s.message.role)
     const messageId = useAuiState((s) => s.message.id)
