@@ -50,12 +50,14 @@ function toDecryptedMessage(message: StoredMessageForDelivery): DecryptedMessage
     }
 }
 
+function toDisplayMessage(store: Store, row: StoredMessageForDelivery): DecryptedMessage {
+    const message = toDecryptedMessage(row)
+    message.content = restoreDisplayMediaName(store, row.sessionId, message.content)
+    return message
+}
+
 function toVisibleDecryptedMessages(store: Store, messages: StoredMessageForDelivery[]): DecryptedMessage[] {
-    return messages.filter(isWebVisibleStoredMessage).map(row => {
-        const message = toDecryptedMessage(row)
-        message.content = restoreDisplayMediaName(store, row.sessionId, message.content)
-        return message
-    })
+    return messages.filter(isWebVisibleStoredMessage).map(row => toDisplayMessage(store, row))
 }
 
 function jsonByteLength(value: unknown): number {
@@ -66,7 +68,7 @@ function jsonByteLength(value: unknown): number {
 function estimateSessionExportBytes(
     session: Session,
     exportedAt: number,
-    messages: StoredMessageForDelivery[],
+    messages: DecryptedMessage[],
     scratchlist: HamletSessionExport['scratchlist']
 ): number {
     const prefix = JSON.stringify({
@@ -80,7 +82,7 @@ function estimateSessionExportBytes(
     }
 
     const messageBytes = messages.reduce(
-        (total, message, index) => total + jsonByteLength(toDecryptedMessage(message)) + (index > 0 ? 1 : 0),
+        (total, message, index) => total + jsonByteLength(message) + (index > 0 ? 1 : 0),
         0
     )
     return Buffer.byteLength(prefix.slice(0, -1), 'utf8')
@@ -217,13 +219,14 @@ export class MessageService {
         session: Session,
         options: { force?: boolean } = {}
     ): HamletSessionExportResult {
-        const storedMessages = this.store.messages.getAllMessages(sessionId)
+        const messages = this.store.messages.getAllMessages(sessionId)
             .filter(isExportVisibleStoredMessage)
             .sort((a, b) => {
                 const aAt = a.invokedAt ?? a.createdAt
                 const bAt = b.invokedAt ?? b.createdAt
                 return aAt !== bAt ? aAt - bAt : a.seq - b.seq
             })
+            .map(row => toDisplayMessage(this.store, row))
 
         // Chronological ASC for archive readability (store list is DESC).
         const scratchlist = this.store.scratchlist.list(sessionId)
@@ -241,20 +244,20 @@ export class MessageService {
             }))
 
         const exportedAt = Date.now()
-        const estimatedBytes = estimateSessionExportBytes(session, exportedAt, storedMessages, scratchlist)
+        const estimatedBytes = estimateSessionExportBytes(session, exportedAt, messages, scratchlist)
         if (estimatedBytes > SESSION_EXPORT_MAX_BYTES) {
             return {
                 type: 'too-large',
-                count: storedMessages.length,
+                count: messages.length,
                 estimatedBytes,
                 maxBytes: SESSION_EXPORT_MAX_BYTES
             }
         }
 
-        if (!options.force && storedMessages.length > SESSION_EXPORT_MESSAGE_LIMIT) {
+        if (!options.force && messages.length > SESSION_EXPORT_MESSAGE_LIMIT) {
             return {
                 type: 'warning',
-                count: storedMessages.length,
+                count: messages.length,
                 limit: SESSION_EXPORT_MESSAGE_LIMIT,
                 estimatedBytes
             }
@@ -266,7 +269,7 @@ export class MessageService {
                 schemaVersion: HAMLET_SESSION_EXPORT_SCHEMA_VERSION,
                 exportedAt,
                 session,
-                messages: storedMessages.map(toDecryptedMessage),
+                messages,
                 scratchlist
             }
         }

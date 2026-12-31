@@ -117,6 +117,7 @@ fun projectChatBlock(block: ChatBlock): JsonObject {
             projected["localId"] = nullableString(block.localId)
             projected["imageId"] = JsonPrimitive(block.imageId)
             projected["fileName"] = JsonPrimitive(block.fileName)
+            block.title?.let { projected["title"] = JsonPrimitive(it) }
             projected["mimeType"] = nullableString(block.mimeType)
         }
         is AgentEventBlock -> {

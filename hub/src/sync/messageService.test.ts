@@ -1831,6 +1831,11 @@ it('recovers legacy Hamlet media names only within the attachment grant and leav
         const page = (id: string) => service.getMessagesPage(id, { limit: 10 }).messages[0].content
         expect(page(owner.id)).toMatchObject({ content: { data: { fileName: '说明.tar.gz', title: 'Release 1.0' } } })
         expect(page(other.id)).toEqual(original)
+        for (const session of [owner, other]) {
+            const result = service.getSessionExport(session.id, toProtocolSession(session))
+            if (result.type !== 'success') throw new Error('Expected success export')
+            expect(result.payload.messages[0].content).toEqual(page(session.id))
+        }
         expect(store.messages.getMessages(owner.id)[0].content).toEqual(original)
     } finally { store.close() }
 })

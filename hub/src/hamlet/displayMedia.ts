@@ -2,7 +2,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE, isObject } from '@hamlet/protocol'
 import type { Store } from '../store'
 
 /** Older managed Runners sent the optional display title in place of fileName.
- * Restore the name for live and historical Web messages using the same grant as
+ * Restore the name for live messages, history and exports using the same grant as
  * the download route. Do not fetch bytes or rewrite stored messages. */
 export function restoreDisplayMediaName(store: Store, sessionId: string, message: unknown): unknown {
     if (!isObject(message) || message.role !== 'agent') return message

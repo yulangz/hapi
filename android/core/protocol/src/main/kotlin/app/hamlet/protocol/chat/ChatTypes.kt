@@ -198,6 +198,7 @@ sealed class NormalizedAgentContent {
         val uuid: String,
         val parentUUID: String? = null,
         val source: InlineMediaSource? = null,
+        val title: String? = null,
     ) : NormalizedAgentContent()
 
     data class CodexReviewContent(
@@ -537,6 +538,7 @@ class GeneratedImageBlock(
     val mimeType: String?,
     val source: InlineMediaSource?,
     override var meta: JsonElement?,
+    val title: String? = null,
 ) : ChatBlock() {
     override val kind: String get() = "generated-image"
 }

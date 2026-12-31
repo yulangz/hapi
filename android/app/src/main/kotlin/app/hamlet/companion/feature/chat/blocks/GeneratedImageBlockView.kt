@@ -3,6 +3,7 @@ package app.hamlet.companion.feature.chat.blocks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -40,29 +41,35 @@ fun GeneratedImageBlockView(block: GeneratedImageBlock, modifier: Modifier = Mod
     val url = remember(block.imageId) { media.generatedImageUrl(block.imageId) }
     var viewerOpen by remember { mutableStateOf(false) }
 
-    if (media.imageLoader == null || url == null) {
+    val isImage = block.mimeType?.startsWith("image/", ignoreCase = true) ?: true
+    val imageLoader = media.imageLoader
+    val title = block.title?.takeIf { it != block.fileName }
+    Column(modifier = modifier) {
+        if (title != null) {
+            Text(text = title, style = MaterialTheme.typography.titleSmall)
+        }
         Text(
-            text = "🖼 ${block.fileName}",
+            text = block.fileName,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.hamlet.hint,
-            modifier = modifier.padding(vertical = 4.dp),
+            modifier = Modifier.padding(vertical = 4.dp),
         )
-        return
+        if (isImage && imageLoader != null && url != null) {
+            AsyncImage(
+                model = url,
+                imageLoader = imageLoader,
+                contentDescription = title ?: block.fileName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { viewerOpen = true },
+            )
+        }
     }
 
-    AsyncImage(
-        model = url,
-        imageLoader = media.imageLoader,
-        contentDescription = block.fileName,
-        contentScale = ContentScale.Fit,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(max = 360.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { viewerOpen = true },
-    )
-
-    if (viewerOpen) {
+    if (viewerOpen && imageLoader != null && url != null) {
         Dialog(
             onDismissRequest = { viewerOpen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -76,8 +83,8 @@ fun GeneratedImageBlockView(block: GeneratedImageBlock, modifier: Modifier = Mod
             ) {
                 AsyncImage(
                     model = url,
-                    imageLoader = media.imageLoader,
-                    contentDescription = block.fileName,
+                    imageLoader = imageLoader,
+                    contentDescription = title ?: block.fileName,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().padding(8.dp),
                 )

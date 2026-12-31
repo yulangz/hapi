@@ -15,11 +15,28 @@ struct GeneratedImageBlockView: View {
     @State private var failed = false
     @State private var viewerOpen = false
 
+    private var isImage: Bool {
+        block.mimeType?.lowercased().hasPrefix("image/") ?? true
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title = block.title, title != block.fileName {
+                Text(title).font(.subheadline.weight(.medium))
+            }
+            Label(block.fileName, systemImage: isImage ? "photo" : "doc")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if isImage, let media, !failed {
+                preview(media)
+            }
+        }
+    }
+
+    private func preview(_ media: GeneratedImageLoader) -> some View {
         Group {
-            if media == nil || failed {
-                placeholder
-            } else if let image = image ?? media?.cachedImage(for: block.imageId) {
+            if let image = image ?? media.cachedImage(for: block.imageId) {
                 Button {
                     viewerOpen = true
                 } label: {
@@ -35,7 +52,7 @@ struct GeneratedImageBlockView: View {
             }
         }
         .task(id: block.imageId) {
-            guard let media, image == nil else { return }
+            guard image == nil else { return }
             if let loaded = await media.image(for: block.imageId) {
                 image = loaded
             } else {
@@ -43,15 +60,8 @@ struct GeneratedImageBlockView: View {
             }
         }
         .fullScreenCover(isPresented: $viewerOpen) {
-            ImageViewer(image: image, title: block.fileName)
+            ImageViewer(image: image, title: block.title ?? block.fileName)
         }
-    }
-
-    private var placeholder: some View {
-        Label(block.fileName, systemImage: "photo")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.vertical, 4)
     }
 
     private var loadingFrame: some View {

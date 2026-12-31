@@ -91,8 +91,11 @@ function formatAgentContentBlock(block: NormalizedAgentContent): string | null {
             const content = safeStringify(block.content).trim()
             return content ? `- ${label}: ${truncate(content.replace(/\s+/g, ' '), 240)}` : `- ${label}`
         }
-        case 'generated-image':
-            return `- Generated image: ${block.fileName}`
+        case 'generated-image': {
+            const title = block.title?.replace(/\s+/g, ' ')
+            const label = title && title !== block.fileName ? `${title} (${block.fileName})` : block.fileName
+            return `- Generated image: ${label}`
+        }
         case 'codex-review':
             return `- Codex review: ${block.review.overallCorrectness ?? 'review'} (${block.review.findings.length} findings)`
         case 'summary':

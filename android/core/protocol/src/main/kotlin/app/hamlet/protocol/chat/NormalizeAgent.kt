@@ -824,6 +824,7 @@ fun normalizeAgentRecord(
                         uuid = uuid,
                         parentUUID = null,
                         source = inlineMediaSourceFromWire(data["source"]),
+                        title = asString(data["title"])?.trim()?.takeIf { it.isNotEmpty() },
                     )
                 ),
                 meta = meta,

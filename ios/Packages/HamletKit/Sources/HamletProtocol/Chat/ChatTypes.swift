@@ -442,6 +442,7 @@ public struct ToolResultContent: Equatable, Sendable {
 public struct GeneratedImageContent: Equatable, Sendable {
     public var imageId: String
     public var fileName: String
+    public var title: String?
     public var mimeType: String?
     public var uuid: String
     public var parentUUID: String?
@@ -450,6 +451,7 @@ public struct GeneratedImageContent: Equatable, Sendable {
     public init(
         imageId: String,
         fileName: String,
+        title: String? = nil,
         mimeType: String? = nil,
         uuid: String,
         parentUUID: String? = nil,
@@ -457,6 +459,7 @@ public struct GeneratedImageContent: Equatable, Sendable {
     ) {
         self.imageId = imageId
         self.fileName = fileName
+        self.title = title
         self.mimeType = mimeType
         self.uuid = uuid
         self.parentUUID = parentUUID
@@ -850,6 +853,7 @@ public struct GeneratedImageBlock: Equatable, Sendable {
     public var invokedAt: Int?
     public var imageId: String
     public var fileName: String
+    public var title: String?
     public var mimeType: String?
     public var source: InlineMediaSource?
     public var meta: JSONValue?
