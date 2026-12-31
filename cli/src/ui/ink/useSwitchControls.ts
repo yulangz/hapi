@@ -14,6 +14,8 @@ export function useSwitchControls(opts: {
     onExit?: () => void;
     onSwitch?: () => void;
     confirmationTimeoutMs?: number;
+    /** Some launchers stay in remote mode until their input queue drains. */
+    allowExitWhileSwitching?: boolean;
 }): {
     confirmationMode: ConfirmationMode;
     actionInProgress: ActionInProgress;
@@ -21,7 +23,8 @@ export function useSwitchControls(opts: {
     const [confirmationMode, setConfirmationMode] = useState<ConfirmationMode>(null);
     const [actionInProgress, setActionInProgress] = useState<ActionInProgress>(null);
     const confirmationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const { onExit, onSwitch } = opts;
+    const exitConfirmed = useRef(false);
+    const { onExit, onSwitch, allowExitWhileSwitching } = opts;
     const confirmationTimeoutMs = opts.confirmationTimeoutMs ?? 15000;
 
     const resetConfirmation = useCallback(() => {
@@ -58,11 +61,14 @@ export function useSwitchControls(opts: {
     }, []);
 
     useInput(useCallback(async (input, key: ExtendedKey) => {
-        if (actionInProgress) {
+        const switching = actionInProgress === 'switching';
+        const ctrlC = key.ctrl && input === 'c';
+        const canExitDuringSwitch = switching && allowExitWhileSwitching && ctrlC;
+        if (exitConfirmed.current || (actionInProgress && !canExitDuringSwitch)) {
             return;
         }
 
-        if (key.ctrl && input === 'c') {
+        if (ctrlC) {
             if (!onExit) {
                 if (confirmationMode) {
                     resetConfirmation();
@@ -75,9 +81,11 @@ export function useSwitchControls(opts: {
                 return;
             }
             if (confirmationMode === 'exit') {
+                exitConfirmed.current = true;
                 resetConfirmation();
                 setActionInProgress('exiting');
-                await new Promise(resolve => setTimeout(resolve, 100));
+                // A pending switch could finish during the normal display delay.
+                if (!switching) await new Promise(resolve => setTimeout(resolve, 100));
                 onExit();
             } else {
                 setConfirmationWithTimeout('exit');
@@ -104,7 +112,7 @@ export function useSwitchControls(opts: {
                 resetConfirmation();
                 setActionInProgress('switching');
                 await new Promise(resolve => setTimeout(resolve, 100));
-                onSwitch?.();
+                if (!exitConfirmed.current) onSwitch?.();
             } else {
                 setConfirmationWithTimeout('switch');
             }
@@ -116,6 +124,7 @@ export function useSwitchControls(opts: {
         }
     }, [
         actionInProgress,
+        allowExitWhileSwitching,
         confirmationMode,
         onExit,
         onSwitch,

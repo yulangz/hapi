@@ -127,6 +127,9 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
         };
 
         while (!this.shouldExit) {
+            // A switch can be requested while ACP initializes and the last queued
+            // input cancelled before the first read. Never wait for new work then.
+            if (this.switchAfterDrain && session.queue.size() === 0) break;
             const batch = await session.queue.waitForMessagesAndGetAsString(this.abortController.signal);
             if (!batch) break;
 
@@ -195,7 +198,6 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                     sendReady();
                 }
             }
-            if (this.switchAfterDrain && session.queue.size() === 0) break;
         }
         if (this.switchAfterDrain && !this.shouldExit) {
             await this.requestExit('switch', () => this.handleAbort());
@@ -323,6 +325,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
+        if (this.shouldExit) return;
         await this.requestExit('exit', () => this.handleAbort());
     }
 
