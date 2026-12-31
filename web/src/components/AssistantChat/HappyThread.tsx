@@ -1,3 +1,4 @@
+import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
 import type { ComponentProps } from 'react'
@@ -566,7 +567,7 @@ export function HappyThread(props: {
     const shareRelativeTimeTick = useMinuteTick(headerMetadata.lastActive && shareDialogOpen)
     const shareMetadataItems = useMemo(() => {
         const agentFlavor = props.session.metadata?.flavor ?? null
-        const agentLabel = agentFlavor?.trim() || null
+        const agentLabel = standaloneHarnessLabel(agentFlavor) ?? (agentFlavor?.trim() || null)
         const machineLabel = resolveSessionHeaderMachineLabel(props.session, machineLabelsById)
         const modelLabel = getSessionModelLabel(props.session)
         const reasoningLabel = getShareTurnReasoningLabel(

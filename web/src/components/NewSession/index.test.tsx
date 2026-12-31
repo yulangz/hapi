@@ -331,6 +331,27 @@ describe('NewSession launch preferences', () => {
         savePreferredAgent('codex')
     })
 
+    it.each(['dsh', 'kimi'] as const)('does not silently replace unavailable %s with Codex', async preferred => {
+        savePreferredAgent(preferred)
+        mocks.availableAgents.splice(0, mocks.availableAgents.length, { agent: 'codex', available: true })
+        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+
+        expect(screen.getByDisplayValue('codex')).not.toBeChecked()
+        expect(screen.getByTestId('create')).toBeDisabled()
+        expect(mocks.spawnSession).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByDisplayValue('codex'))
+        await waitFor(() => expect(screen.getByDisplayValue('codex')).toBeChecked())
+    })
+
+    it.each(['dsh', 'kimi'] as const)('passes the selected %s harness explicitly to remote spawn', async agent => {
+        mocks.spawnSession.mockResolvedValue({ type: 'success', sessionId: 'standalone' })
+        render(<NewSession api={api} machines={[machine]} initialMachineId="machine-1" initialDirectory="C:\\repo" onSuccess={mocks.onSuccess} onCancel={() => {}} />)
+        fireEvent.click(screen.getByDisplayValue(agent))
+        await waitFor(() => expect(screen.getByTestId('create')).toBeEnabled())
+        fireEvent.click(screen.getByTestId('create'))
+        await waitFor(() => expect(mocks.spawnSession).toHaveBeenCalledWith(expect.objectContaining({ agent, startingMode: 'remote' })))
+    })
+
     it('hides unavailable Agents and falls back to the first available Agent', async () => {
         savePreferredAgent('claude')
         mocks.availableAgents.splice(

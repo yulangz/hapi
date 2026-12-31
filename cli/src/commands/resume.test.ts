@@ -11,6 +11,7 @@ const {
     runCodexMock,
     runClaudeMock,
     runGrokMock,
+    runDshMock,
     runPiMock,
     runAgyMock,
     assertCodexLocalSupportedMock,
@@ -26,6 +27,7 @@ const {
     runCodexMock: vi.fn(async () => {}),
     runClaudeMock: vi.fn(async () => {}),
     runGrokMock: vi.fn(async () => {}),
+    runDshMock: vi.fn(async () => {}),
     runPiMock: vi.fn(async () => {}),
     runAgyMock: vi.fn(async () => {}),
     assertCodexLocalSupportedMock: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('@/ui/ink/ResumeSessionPicker', () => ({
 vi.mock('@/codex/runCodex', () => ({ runCodex: runCodexMock }))
 vi.mock('@/claude/runClaude', () => ({ runClaude: runClaudeMock }))
 vi.mock('@/grok/runGrok', () => ({ runGrok: runGrokMock }))
+vi.mock('@/dsh/runDsh', () => ({ runDsh: runDshMock }))
 vi.mock('@/pi/runPi', () => ({ runPi: runPiMock }))
 vi.mock('@/agy/runAgy', () => ({ runAgy: runAgyMock }))
 vi.mock('@/codex/utils/codexVersion', () => ({ assertCodexLocalSupported: assertCodexLocalSupportedMock }))
@@ -82,6 +85,7 @@ describe('resumeCommand', () => {
         runCodexMock.mockClear()
         runClaudeMock.mockClear()
         runGrokMock.mockClear()
+        runDshMock.mockClear()
         runPiMock.mockClear()
         runAgyMock.mockClear()
         assertCodexLocalSupportedMock.mockClear()
@@ -377,6 +381,19 @@ describe('resumeCommand', () => {
                 value: originalIsTTY
             })
         }
+    })
+
+    it('routes inactive DSH sessions to remote ACP without terminal handoff', async () => {
+        getLocalResumeTargetMock.mockResolvedValue({
+            sessionId: 'hub', flavor: 'dsh', directory: '/tmp/project', machineId: 'machine-1',
+            active: false, thinking: false, controlledByUser: false, agentSessionId: 'native'
+        })
+        await resumeCommand.run(createContext(['hub']))
+        expect(handoffSessionToLocalMock).not.toHaveBeenCalled()
+        expect(runDshMock).toHaveBeenCalledWith({
+            existingSessionId: 'hub', workingDirectory: '/tmp/project', resumeSessionId: 'native',
+            startedBy: 'terminal', startingMode: 'remote'
+        })
     })
 
     it('resumes a Pi target with effort', async () => {

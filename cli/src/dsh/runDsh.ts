@@ -15,6 +15,7 @@ export async function runDsh(opts: {
     startedBy?: 'runner' | 'terminal'
     startingMode?: 'remote'
     existingSessionId?: string
+    resumeSessionId?: string
     /** Fresh machine-spawn stub (`--hapi-session-id`); adopt via bootstrapSession. */
     reservedSessionId?: string
     workingDirectory?: string
@@ -75,7 +76,7 @@ export async function runDsh(opts: {
         onModeChange: () => {},
         startedBy
     })
-    const launcher = new DshRemoteLauncher(dshSession)
+    const launcher = new DshRemoteLauncher(dshSession, bootstrap.metadata.dshSessionId ?? opts.resumeSessionId)
     sessionRef.current = dshSession
     launcherRef.current = launcher
 

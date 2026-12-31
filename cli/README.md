@@ -162,27 +162,22 @@ environment automatically.
 
 See `src/configuration.ts` for all options.
 
-DeepSeek Harness ACP uses `dsh-acp-demo` by default. Override the executable or
-its arguments without shell parsing:
+Kimi Code uses `kimi acp` for remote sessions. See the [Kimi setup](../docs/guide/agents.md#kimi-code-cli)
+for an isolated profile and a custom Chat Completions model.
+
+DeepSeek Harness runs through ACP stdio. Use the official `dsh` executable
+for tool updates and persistent sessions. See the [DSH setup and smoke test](../docs/guide/agents.md#deepseek-harness).
 
 ```bash
-export HAPI_DSH_ACP_COMMAND=dsh-acp-demo
-export HAPI_DSH_ACP_CONFIG=/path/to/deepseek-harness/examples/acp-agent/cordis.yml
+export HAPI_DSH_ACP_COMMAND=dsh
 hapi dsh
 ```
 
-For a source checkout, use JSON arguments:
-
-```bash
-export HAPI_DSH_ACP_COMMAND=pnpm
-export HAPI_DSH_ACP_ARGS_JSON='["--dir", "/path/to/deepseek-harness", "run", "demo:acp"]'
-```
-
-The official ACP demo is fresh-session-only and does not support native resume,
-model switching, MCP injection, or live tool/reasoning telemetry. HAPI uses the
-standard chat and pending one-shot permission surfaces; the ACP composition
-owns the overall permission policy and HAPI does not advertise resume or model
-controls for DSH.
+The Runner invokes `dsh --profile acp`, adding `--patch FILE` when
+`HAPI_DSH_ACP_CONFIG` is set. Explicit `HAPI_DSH_ACP_ARGS_JSON` overrides
+the arguments. The default `dsh-acp-demo` executable uses `--config FILE`
+and supports fresh sessions only. Reopen requires a server advertising
+`session/resume` and the original DSH state directory and workspace.
 
 ### Required
 
@@ -196,7 +191,7 @@ controls for DSH.
 - `HAPI_EXTRA_HEADERS_JSON` - JSON object of extra headers to send on CLI → hub requests, e.g. `{"Cookie":"CF_Authorization=..."}`. Can also be set as the `extraHeaders` object in `~/.hapi/settings.json` (environment variable wins).
 - `HAPI_CLAUDE_PATH` - Path to a specific `claude` executable.
 - `HAPI_DSH_ACP_COMMAND` - ACP server executable for `hapi dsh` (default: `dsh-acp-demo`).
-- `HAPI_DSH_ACP_CONFIG` - Optional `dsh-acp-demo --config` path.
+- `HAPI_DSH_ACP_CONFIG` - Absolute path to a DSH profile patch or a complete demo config.
 - `HAPI_DSH_ACP_ARGS_JSON` - Optional JSON array of ACP server arguments.
 - `HAPI_HTTP_MCP_URL` - Default MCP target for `hapi mcp`.
 

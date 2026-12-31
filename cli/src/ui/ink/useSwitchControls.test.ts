@@ -252,6 +252,19 @@ describe('useSwitchControls', () => {
         expect(latestState?.confirmationMode).toBe(null);
     });
 
+    it('keeps other launchers locked during an immediate switch', async () => {
+        const onSwitch = vi.fn();
+        const onExit = vi.fn();
+        await mount({ onSwitch, onExit });
+        await triggerInput(' ', {});
+        await triggerInputWithTimers(' ', {}, 100);
+        await triggerInput('c', { ctrl: true });
+        await triggerInputWithTimers('c', { ctrl: true }, 100);
+        expect(onSwitch).toHaveBeenCalledOnce();
+        expect(onExit).not.toHaveBeenCalled();
+        expect(latestState?.actionInProgress).toBe('switching');
+    });
+
     it('clears confirmation after timeout', async () => {
         const onSwitch = vi.fn();
         await mount({ onSwitch });
