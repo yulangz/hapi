@@ -17,9 +17,9 @@ agent's integration; their supported syntax varies by agent.
 | Cursor Agent | `hamlet cursor` | ACP (`agent acp`); legacy stream-json resume | ✓ | ✓ | `default` `plan` `ask` `debug` `autoReview` `yolo` | ✓ |
 | Grok Build | `hamlet grok` | ACP (`grok agent stdio`) | ✓ | ✓ | `default` `auto` `plan` `bypassPermissions` | ✓ |
 | GitHub Copilot | `hamlet copilot` | ACP (`copilot --acp --stdio`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
-| Kimi | `hamlet kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
+| Kimi Code | `hamlet kimi` | ACP (`kimi acp`) | ✓ | ✓ | `default` `read-only` `safe-yolo` `yolo` | ✓ |
 | OpenCode | `hamlet opencode` | ACP (`opencode acp`) | ✓ | ✓ | `default` `plan` `yolo` | ✓ |
-| DeepSeek Harness | `hamlet dsh` | ACP (`dsh-acp-demo` or configured server) | — | ✓ | Managed by DSH ACP composition | — |
+| DeepSeek Harness | `hamlet dsh` | ACP stdio | — | ✓ | Managed by DSH | Persistent ACP profile |
 | Antigravity (agy) | `hamlet agy` | Headless print mode (per-turn `agy -p` + NDJSON) | — | ✓ | `request-review` `always-proceed` | ✓ |
 | Pi | `hamlet pi` | `pi --mode rpc` (JSON-line RPC over stdio) | — | ✓ | none (always auto-approve) | ✓ |
 | Gemini CLI | — | **Removed** — Google sunset the consumer Gemini CLI (2026-06-18) | — | — | — | — |
@@ -30,7 +30,9 @@ Gemini is no longer launchable: `hamlet gemini` is kept as a tombstone command t
 
 ### ACP
 
-Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAMLET backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, and DeepSeek Harness remote sessions all run over ACP. DSH's official ACP server is intentionally automation-only and currently supports fresh sessions, committed assistant output, cancellation, and one-shot permissions; it does not provide native resume, model switching, MCP injection, or live tool/reasoning telemetry.
+The session list and chat header identify standalone DeepSeek Harness and Kimi Code sessions as **DSH** and **Kimi Code**. Running either CLI inside a Codex session leaves the parent session labeled Codex. The selected model and message payload type do not identify the harness. If the selected machine lacks the requested CLI, choose another machine or explicitly select another agent.
+
+Most remote integrations speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) over stdio through a shared HAMLET backend. ACP gives remote sessions bidirectional permission approval, plan/todo updates, question UI, model catalogs, and session resume via `session/load`. Cursor, Grok, Copilot, Kimi, OpenCode, and DeepSeek Harness remote sessions all run over ACP. DSH uses `session/resume` when advertised by the ACP profile.
 
 ### Permission modes
 
@@ -52,7 +54,7 @@ hamlet resume                # Interactive picker of resumable sessions on this 
 hamlet resume <session-id>   # Resume a specific HAMLET session
 ```
 
-`hamlet resume` reopens the conversation on this machine, including active sessions you were using from your phone. Gemini and fresh-session-only DSH cannot be resumed. Pi and Antigravity resume with input still controlled from HAMLET rather than the terminal.
+`hamlet resume` reopens the conversation on this machine, including active sessions you were using from your phone. Gemini and the legacy DSH demo cannot be resumed. Pi and Antigravity resume with input still controlled from HAMLET rather than the terminal.
 
 ## Cursor Agent
 
@@ -239,41 +241,107 @@ HAMLET also exposes Grok's common slash commands, discovers skills from `.grok/s
 
 If a remote session reports authentication failure, run `grok login --device-auth` on the runner machine and retry.
 
-## DeepSeek Harness
+## Kimi Code CLI
 
-`hamlet dsh` uses the shared ACP transport and keeps DSH's runtime outside HAMLET. The
-default executable is `dsh-acp-demo`; configure a different ACP server or a
-source checkout with `HAMLET_DSH_ACP_COMMAND`, `HAMLET_DSH_ACP_CONFIG`, or the JSON
-argument array `HAMLET_DSH_ACP_ARGS_JSON`.
-
-The official demo is published as `@deepseek-ai/dsh-acp-demo`; use an exact
-version such as `0.1.0-rc.7` rather than npm's stale `latest` tag:
+`hamlet kimi` starts Kimi locally. Select Kimi on the Runner to use
+`kimi acp` from the Web UI. The Runner must have the official
+[`@moonshot-ai/kimi-code` CLI](https://moonshotai.github.io/kimi-code/en/guides/getting-started)
+on `PATH`. The following example uses Node.js 24.22.3.
 
 ```bash
-npm install -g @deepseek-ai/dsh-acp-demo@0.1.0-rc.7
+lab=$(mktemp -d)
+npm install --prefix "$lab" --ignore-scripts --no-audit --no-fund @moonshot-ai/kimi-code@2.12.0
+export PATH="$lab/node_modules/.bin:$PATH"
+kimi --version
 ```
 
-A published package still needs a DSH Cordis composition/config. A source
-checkout can be launched directly:
+Kimi Code [supports OpenAI-compatible providers](https://moonshotai.github.io/kimi-code/en/configuration/providers).
+For a separate test profile, set `KIMI_CODE_HOME` on the Runner to a new private
+directory and create `config.toml` there. Replace the URL and model ID, and
+supply the endpoint key privately via the named environment variable.
+
+```toml
+default_model = "local-deepseek"
+telemetry = false
+[providers.local]
+type = "openai"
+base_url = "http://127.0.0.1:8000/v1"
+api_key_env = "LOCAL_ENDPOINT_KEY"
+[models.local-deepseek]
+provider = "local"
+model = "your-served-model-id"
+max_context_size = 32768
+capabilities = ["tool_use"]
+```
+
+This runs Kimi Code's tools against the selected model. For example, a DeepSeek
+endpoint tests the Kimi Code harness with DeepSeek inference. It does not
+exercise Moonshot's hosted models. Keep the profile and workspace for reopen.
+The remote launcher uses `session/resume` when advertised. Older Kimi servers
+use `session/load`. Failed restoration leaves the previous session ID in place.
+
+Use the [isolated Linux check](#isolated-linux-check) with `--agent kimi`.
+The test creates its own temporary profile and never requires a user login.
+
+## DeepSeek Harness
+
+`hamlet dsh` creates a remote DSH session over ACP stdio. It needs an installed
+harness on the machine that runs the session. For the persistent ACP profile,
+use Node.js 24.22.3 and the pinned [official DSH CLI](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.2/apps/cli).
+Here is an example for a trusted OpenAI-compatible DeepSeek endpoint offering
+streaming Chat Completions and tool calls. Run from the repository root.
+Supply `DSH_ENDPOINT_KEY` privately in the Runner environment if required by
+your provider. For an unauthenticated **test** endpoint use a placeholder.
 
 ```bash
-export HAMLET_DSH_ACP_COMMAND=pnpm
-export HAMLET_DSH_ACP_ARGS_JSON='["--dir", "/path/to/deepseek-harness", "run", "demo:acp"]'
+lab=$(mktemp -d)
+npm install --prefix "$lab" --ignore-scripts --no-audit --no-fund @deepseek-ai/dsh@0.4.0-rc.2
+export PATH="$lab/node_modules/.bin:$PATH"
+export DSH_HOME="$lab/state"
+export DSH_ENDPOINT=http://127.0.0.1:8000/v1
+export DSH_MODEL=your-served-model-id
+export DSH_ENDPOINT_KEY=test-only
+export HAMLET_DSH_ACP_COMMAND="$lab/node_modules/.bin/dsh"
+export HAMLET_DSH_ACP_CONFIG="$PWD/scripts/dev/dsh-openai.patch.yml"
 hamlet dsh
 ```
 
-DSH sessions are remote-only and fresh-session-only. HAMLET does not inject MCP
-servers or expose model/effort pickers because the official ACP contract leaves
-those surfaces to the DSH composition. Pending one-shot permission requests
-remain answerable in the standard HAMLET UI, but the ACP composition owns the
-overall permission policy.
+For Web-created sessions set these variables on the Runner. Keep the same
+`DSH_HOME` and workspace for reopening. Protect this directory as it stores
+conversation history. Use an isolated workspace and a trusted profile. A DSH
+profile controls tool availability, permissions and model selection. HAMLET
+does not inject MCP servers or expose model and effort controls for DSH.
+
+The executable name selects the invocation. Explicit JSON arguments in
+`HAMLET_DSH_ACP_ARGS_JSON` take precedence.
+
+| Executable | Configuration | Session behavior |
+|---|---|---|
+| `dsh` | `--profile acp` and optional `--patch FILE` | The 0.4.0-rc.2 profile emits assistant updates and tool events. Cancel ends a turn. Reopen uses the same native ID on servers advertising `session/resume`. |
+| `dsh-acp-demo` (unchanged default) | Optional `--config FILE` with a complete Cordis composition | Fresh sessions and committed text only. Version 0.1.1-rc.2 can leave a turn open after cancellation. Start a fresh session if it refuses the next prompt. |
+
+If resume fails, HAMLET reports the failure and does not silently start a new
+conversation. An accepted input only confirms that the Hub received it.
+
+### Isolated Linux check
+
+With Node and `dsh` on `PATH`, pass the locally built binary to the smoke test.
+It starts a temporary loopback Hub and Runner, checks actual file tools and
+assistant output, cancels a held request, continues, archives and reopens the
+same session, and injects a controlled HTTP 400. The default SSE model is
+synthetic. Adding `--endpoint http://127.0.0.1:8000/v1 --model your-served-model-id`
+sends synthetic tasks to a real unauthenticated model without forwarding
+authorization headers. The cancellation and error cases stay local.
+
+```bash
+python3 scripts/dev/acp-harness-smoke.py cli/dist-exe/bun-linux-x64-baseline/hamlet
+```
 
 ## Other agents
 
 - **Claude Code** (`hamlet claude`) — local sessions wrap the native TUI, remote sessions drive the Claude Agent SDK. [Claude Code docs](https://docs.anthropic.com/en/docs/claude-code)
 - **Codex** (`hamlet codex`) — OpenAI's Codex CLI, with terminal/Web control and a dedicated `plan` mode. See [Codex usage and limits](./codex-shared-sessions.md) for resume, terminal-exit behavior, and launch options. [openai/codex](https://github.com/openai/codex)
 - **GitHub Copilot** (`hamlet copilot`) — Copilot CLI over ACP (`copilot --acp --stdio`). [GitHub Copilot](https://github.com/features/copilot)
-- **Kimi** (`hamlet kimi`) — Moonshot AI's Kimi CLI over ACP (`kimi acp`). [MoonshotAI/kimi-cli](https://github.com/MoonshotAI/kimi-cli)
 - **OpenCode** (`hamlet opencode`) — the open-source OpenCode agent over ACP (`opencode acp`). [opencode.ai](https://opencode.ai)
 - **Antigravity** (`hamlet agy`) — Google's Antigravity CLI (`agy`), driven headlessly via print mode: every turn spawns `agy -p <msg> --conversation <uuid> --output-format stream-json`, and NDJSON events (init / step_update / result) are streamed into the chat. There is no PTY/TUI wrapper and no hook-based permission bridge: permission handling uses agy's own `settings.json` allow/deny rules (`request-review`) or `--dangerously-skip-permissions` (`always-proceed`). Tool calls that lack an allow-rule are auto-denied by agy and surfaced as a chat hint. MCP servers are configured the standard agy way — in the user's global `~/.gemini/config/mcp_config.json` or a workspace `.agents/mcp_config.json` — and are loaded natively by agy in headless mode (no HAMLET injection). Remote-only — there is no local terminal input path. [Google Antigravity](https://antigravity.google)
 - **Pi** (`hamlet pi`) — the Pi coding agent running as `pi --mode rpc` (JSON-line RPC over piped stdio); remote-control only, no local TUI input path. [badlogic/pi-mono](https://github.com/badlogic/pi-mono)

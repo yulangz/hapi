@@ -453,3 +453,17 @@ describe('main agent handoff', () => {
         expect(screen.queryByRole('button', { name: 'Update main agent' })).toBeNull()
     })
 })
+
+describe('standalone chat headers', () => {
+    it.each([['dsh', 'DSH'], ['kimi', 'Kimi Code']])('names %s on desktop and mobile', (flavor, label) => {
+        renderHeader(baseSession({ metadata: { path: '/codex', host: 'test', flavor }, model: 'other-provider' }))
+        expect(screen.getAllByText(label)).toHaveLength(2)
+        expect(screen.getAllByRole('img', { name: label })).toHaveLength(2)
+    })
+
+    it('preserves the actual Codex identity when names mention external tools', () => {
+        renderHeader(baseSession({ metadata: { path: '/demo', host: 'test', flavor: 'codex',
+            name: 'DSH and Kimi Code', codexSessionId: 'native', kimiSessionId: 'stale' } }))
+        expect(screen.getAllByText('codex')).toHaveLength(2)
+    })
+})

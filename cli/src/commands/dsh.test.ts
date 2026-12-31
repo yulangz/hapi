@@ -12,9 +12,11 @@ describe('parseDshCommandOptions', () => {
         })
     })
 
-    it('rejects native resume, model, and HAMLET permission controls unsupported by DSH ACP', () => {
-        expect(() => parseDshCommandOptions(['--resume', 'native-id']))
-            .toThrow('fresh sessions')
+    it('passes resume through for capability negotiation', () => {
+        expect(parseDshCommandOptions(['--resume', 'native-id']).resumeSessionId).toBe('native-id')
+    })
+
+    it('rejects model and HAMLET permission controls configured by the server', () => {
         expect(() => parseDshCommandOptions(['--model', 'deepseek-v4-pro']))
             .toThrow('configured by the ACP server')
         expect(() => parseDshCommandOptions(['--yolo']))

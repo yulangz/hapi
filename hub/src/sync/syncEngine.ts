@@ -2101,6 +2101,7 @@ export class SyncEngine {
         }
         const replacementMetadata = { ...metadata }
         delete replacementMetadata.opencodeSessionId
+        delete replacementMetadata.dshSessionId
         delete replacementMetadata.supersededBySessionId
         delete replacementMetadata.opencodeClearOperation
         delete replacementMetadata.lifecycleState
@@ -2263,6 +2264,7 @@ export class SyncEngine {
 
         const replacementMetadata = { ...metadata }
         delete replacementMetadata.opencodeSessionId
+        delete replacementMetadata.dshSessionId
         delete replacementMetadata.supersededBySessionId
         delete replacementMetadata.opencodeClearOperation
         delete replacementMetadata.lifecycleState
@@ -2500,9 +2502,7 @@ export class SyncEngine {
         if (flavor === 'kimi') return metadata.kimiSessionId ?? null
         if (flavor === 'copilot') return metadata.copilotSessionId ?? null
         if (flavor === 'pi') return metadata.piSessionId ?? null
-        // The official DSH ACP server creates fresh sessions only; never fall
-        // through to a stale Claude id and advertise a false resume path.
-        if (flavor === 'dsh') return null
+        if (flavor === 'dsh') return metadata.dshSessionId ?? null
 
         return metadata.claudeSessionId ?? this.recoverClaudeSessionIdFromMessages(session.id, namespace)
     }
@@ -3637,6 +3637,7 @@ export class SyncEngine {
         return (prev?.codexSessionId ?? null) === (next.codexSessionId ?? null)
             && (prev?.claudeSessionId ?? null) === (next.claudeSessionId ?? null)
             && (prev?.geminiSessionId ?? null) === (next.geminiSessionId ?? null)
+            && (prev?.dshSessionId ?? null) === (next.dshSessionId ?? null)
             && (prev?.opencodeSessionId ?? null) === (next.opencodeSessionId ?? null)
             && (prev?.grokSessionId ?? null) === (next.grokSessionId ?? null)
             && (prev?.cursorSessionId ?? null) === (next.cursorSessionId ?? null)

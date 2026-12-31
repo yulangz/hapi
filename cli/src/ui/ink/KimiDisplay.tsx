@@ -39,7 +39,8 @@ export const KimiDisplay: React.FC<KimiDisplayProps> = ({
     const [permissionMode, setPermissionMode] = useState<string | null>(null);
     const { confirmationMode, actionInProgress } = useSwitchControls({
         onExit,
-        onSwitch: onSwitchToLocal
+        onSwitch: onSwitchToLocal,
+        allowExitWhileSwitching: true
     });
     const { stdout } = useStdout();
     const terminalWidth = stdout.columns || 80;
@@ -137,8 +138,8 @@ export const KimiDisplay: React.FC<KimiDisplayProps> = ({
                 width={terminalWidth}
                 borderStyle="round"
                 borderColor={
-                    actionInProgress ? 'gray' :
                     confirmationMode === 'exit' ? 'red' :
+                    actionInProgress ? 'gray' :
                     confirmationMode === 'switch' ? 'yellow' :
                     'green'
                 }
@@ -152,13 +153,15 @@ export const KimiDisplay: React.FC<KimiDisplayProps> = ({
                         <Text color="gray" bold>
                             Exiting agent...
                         </Text>
-                    ) : actionInProgress === 'switching' ? (
-                        <Text color="gray" bold>
-                            Switching to local mode...
-                        </Text>
                     ) : confirmationMode === 'exit' ? (
                         <Text color="red" bold>
-                            Press Ctrl-C again to exit the agent
+                            {actionInProgress === 'switching'
+                                ? 'Press Ctrl-C again to exit. Queued turns will not run.'
+                                : 'Press Ctrl-C again to exit the agent'}
+                        </Text>
+                    ) : actionInProgress === 'switching' ? (
+                        <Text color="gray" bold>
+                            Switching to local mode... (Ctrl-C to exit)
                         </Text>
                     ) : confirmationMode === 'switch' ? (
                         <Text color="yellow" bold>

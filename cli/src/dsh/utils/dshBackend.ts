@@ -30,6 +30,11 @@ export function resolveDshAcpCommand(env: DshAcpEnvironment = process.env): {
         return { command, args: parseArgsJson(env.HAMLET_DSH_ACP_ARGS_JSON.trim()) }
     }
     const config = env.HAMLET_DSH_ACP_CONFIG?.trim()
+    // The official CLI uses a profile and a patch layer. The earlier
+    // dsh-acp-demo executable accepts a complete Cordis config instead.
+    if (/(?:^|[\\/])dsh(?:\.exe|\.cmd)?$/i.test(command)) {
+        return { command, args: ['--profile', 'acp', ...(config ? ['--patch', config] : [])] }
+    }
     return { command, args: config ? ['--config', config] : [] }
 }
 

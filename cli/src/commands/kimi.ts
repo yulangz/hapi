@@ -17,6 +17,7 @@ export const kimiCommand: CommandDefinition = {
                 permissionMode?: KimiPermissionMode
                 model?: string
                 resumeSessionId?: string
+                existingSessionId?: string
             } = {}
 
             let hasExplicitPermissionMode = false
@@ -41,6 +42,12 @@ export const kimiCommand: CommandDefinition = {
                     hasExplicitPermissionMode = true
                 } else if (arg === '--yolo' && !hasExplicitPermissionMode) {
                     options.permissionMode = 'yolo'
+                } else if (arg === '--existing-session-id') {
+                    const sessionId = commandArgs[++i]
+                    if (!sessionId || sessionId.startsWith('--')) {
+                        throw new Error('Missing --existing-session-id value')
+                    }
+                    options.existingSessionId = sessionId
                 } else if (arg === '--resume') {
                     const sessionId = commandArgs[++i]
                     if (!sessionId) {

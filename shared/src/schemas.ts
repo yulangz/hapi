@@ -72,6 +72,7 @@ export const MetadataSchema = z.object({
     codexSourceSessionId: z.string().optional(),
     geminiSessionId: z.string().optional(),
     opencodeSessionId: z.string().optional(),
+    dshSessionId: z.string().optional(),
     grokSessionId: z.string().optional(),
     agySessionId: z.string().optional(),
     cursorSessionId: z.string().optional(),

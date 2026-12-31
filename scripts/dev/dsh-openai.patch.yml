@@ -1,0 +1,25 @@
+# For @deepseek-ai/dsh 0.4.0-rc.2, --profile acp --patch <absolute path>.
+# Use a dedicated DSH_HOME. The Runner supplies these environment variables.
+- id: llm-pi-ai
+  config:
+    providers:
+      local-deepseek:
+        api: openai-completions
+        apiKeyEnv: DSH_ENDPOINT_KEY
+        baseURL: !!js process.env.DSH_ENDPOINT
+        compat:
+          thinkingFormat: deepseek
+          maxTokensField: max_tokens
+          supportsStore: false
+        models:
+          - id: !!js process.env.DSH_MODEL
+            contextWindow: 32768
+            maxTokens: 2048
+- id: agent-default-model
+  config:
+    provider: local-deepseek
+    model: !!js process.env.DSH_MODEL
+- id: acp
+  config:
+    provider: local-deepseek
+    model: !!js process.env.DSH_MODEL

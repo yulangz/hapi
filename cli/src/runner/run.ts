@@ -1607,7 +1607,7 @@ export function buildCliArgs(
   if (agent === 'codex' || agent === 'cursor' || agent === 'pi'
       || agent === 'opencode'
       || agent === 'agy'
-      || agent === 'dsh'
+      || agent === 'dsh' || agent === 'kimi'
       || (agentCommand === 'claude' && options.forkSession)) {
     const existingSessionId = options.existingSessionId ?? options.sessionId;
     if (existingSessionId) {

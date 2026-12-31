@@ -3,7 +3,7 @@ import { MessageQueue2 } from '@/utils/MessageQueue2'
 import { AgentSessionBase } from '@/agent/sessionBase'
 import type { DshMode } from './types'
 
-/** Remote-only HAMLET session wrapper for the fresh-session DSH ACP server. */
+/** Remote-only DSH session. Only a persistent ACP server can publish a resume id. */
 export class DshSession extends AgentSessionBase<DshMode> {
     readonly startedBy: 'runner' | 'terminal'
 
@@ -27,10 +27,7 @@ export class DshSession extends AgentSessionBase<DshMode> {
             mode: 'remote',
             sessionLabel: 'DshSession',
             sessionIdLabel: 'DeepSeek Harness ACP',
-            // The official ACP server supports fresh sessions only. Keep its
-            // process-local id out of HAMLET metadata so inactive rows cannot
-            // advertise a resume path the server does not implement.
-            applySessionIdToMetadata: (metadata) => metadata
+            applySessionIdToMetadata: (metadata, dshSessionId) => ({ ...metadata, dshSessionId })
         })
         this.startedBy = opts.startedBy
     }
