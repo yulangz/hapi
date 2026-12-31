@@ -28,7 +28,14 @@ vi.mock('../codexAppServerClient', () => ({
         async disconnect() { this.initialized = false; }
         async request(method: string, params: Record<string, unknown> = {}) {
             if (method === 'thread/read' || method === 'thread/resume') return { ...this.settings, thread: structuredClone(this.thread) };
-            if (method === 'thread/turns/list') return { data: this.thread.turns.map(turn => ({ ...turn, items: [] })) };
+            if (method === 'thread/turns/list') {
+                const turns = [...this.thread.turns];
+                if (params.sortDirection === 'desc') turns.reverse();
+                const start = Number(params.cursor ?? 0);
+                const end = start + Number(params.limit);
+                const data = turns.slice(start, end).map(turn => params.itemsView === 'full' ? turn : { ...turn, items: [] });
+                return { data, nextCursor: end < turns.length ? String(end) : null };
+            }
             if (method === 'thread/items/list') return { data: (this.thread.turns.find(turn => turn.id === params.turnId)?.items ?? []).map(item => ({ turnId: params.turnId, item })) };
             if (method === 'thread/list') return { data: [] };
             if (method === 'turn/interrupt' || method === 'turn/steer' || method === 'thread/queue/start') return {};
@@ -63,12 +70,13 @@ afterEach(async () => {
     finally { vi.useRealTimers(); }
 });
 
-async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
+async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn(), restored = false, priorTurns?: Record<string, string>) {
     const directory = await mkdtemp('/tmp/hamlet-shared-root-');
     let state: AgentState = { steeringActive: true };
-    let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex' };
+    let metadata: Metadata = { path: directory, host: 'test', flavor: 'codex', ...(restored ? { codexSessionId: 'thread', conversationHistoryTurns: priorTurns } : {}) };
     let user!: (message: { content: { text: string } }, id: string) => void;
     let reconnect: (() => void) | null = null;
+    let disconnect: (() => void) | undefined;
     const updateState = vi.fn((fn: (value: AgentState) => AgentState) => { state = fn(state); });
     const rpc = new Map<string, (raw: unknown) => Promise<unknown>>();
     const send = vi.fn();
@@ -77,13 +85,13 @@ async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
         updateMetadata: (fn: (value: Metadata) => Metadata) => { metadata = fn(metadata); },
         updateAgentState: updateState, keepAlive,
         onUserMessage(fn: typeof user) { user = fn; }, onCancelQueuedMessage() {}, onRetryQueuedMessage() {},
-        onReconnect: (fn: (() => void) | null) => { reconnect = fn; },
+        onReconnect: (fn: (() => void) | null, lost?: () => void) => { reconnect = fn; disconnect = lost; },
         rpcHandlerManager: { registerHandler: (name: string, handler: (raw: unknown) => Promise<unknown>) => rpc.set(name, handler) },
         sendSessionEvent() {}, sendAgentMessage: send, emitSessionReady() {},
         sendUserMessage() {}, emitMessagesConsumed() {}, emitSteerIndeterminate() {}, syncNativeQueuedMessage() {},
         sendSessionDeath() {}, async flush() {}, close() {}
     } as unknown as ApiSessionClient;
-    const root = new SharedCodexRoot({ session, workingDirectory: directory } as SessionBootstrapResult, {
+    const root = new SharedCodexRoot({ session, metadata, workingDirectory: directory } as SessionBootstrapResult, {
         directory, generation: 'test', endpoint: 'mock', settingsFor: () => undefined,
         create: async () => { throw new Error('Unexpected root creation'); },
         end: async () => { throw new Error('Unexpected root archive'); }
@@ -98,7 +106,7 @@ async function fixture(historyTurns: NativeTurn[] = [], keepAlive = vi.fn()) {
         notify(method: string, params: unknown): void;
         abandoned(): void;
     };
-    return { root, native, rpc, send, user, metadata: () => metadata, state: () => state, updateState, reconnect: () => reconnect?.() };
+    return { root, native, rpc, send, user, metadata: () => metadata, state: () => state, updateState, disconnect: () => disconnect?.(), reconnect: () => reconnect?.() };
 }
 
 async function completePlan(f: Awaited<ReturnType<typeof fixture>>, status = 'completed') {
@@ -479,6 +487,73 @@ describe('Hamlet wait_message', () => {
     });
 });
 
+describe('bounded shared history', () => {
+    const turns = Array.from({ length: 240 }, (_, i) => ({
+        id: 'turn' + i, status: 'completed', items: [{ id: 'answer' + i, type: 'agentMessage', text: 'Reply' + i }]
+    }));
+    it('preserves the first import and trims an inline snapshot only on an existing binding', async () => {
+        const first = await fixture(turns);
+        const resumed = await fixture(turns, vi.fn(), true);
+        expect(first.send).toHaveBeenCalledTimes(240);
+        expect(resumed.send.mock.calls.map(([message]) => message.message)).toEqual(turns.slice(-100).map(t => t.items[0].text));
+    });
+    it.each(['legacy', 'paginated', undefined])('fills a gap longer than 100 items on %s reconnect', async mode => {
+        const f = await fixture();
+        await f.root.activate();
+        f.native.thread.historyMode = mode;
+        f.native.thread.turns = turns.slice(0, 105);
+        await f.root.refresh();
+        expect(f.send).toHaveBeenCalledTimes(100);
+        f.disconnect();
+        f.native.thread.turns = turns;
+        f.send.mockClear();
+        f.reconnect();
+        await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(136));
+        expect(f.send.mock.calls.map(([message]) => message.message)).toEqual(turns.slice(104).map(t => t.items[0].text));
+    });
+    it('uses the child’s own turn boundary to recover a long outage', async () => {
+        const f = await fixture([], vi.fn(), true);
+        await f.root.activate();
+        const request = f.root.client.request.bind(f.root.client);
+        vi.spyOn(f.root.client, 'request').mockImplementation(async function<T>(method: string, params?: unknown): Promise<T> {
+            if (method === 'thread/read' && (params as { threadId: string }).threadId === 'child') {
+                return { thread: { id: 'child', parentThreadId: 'thread', turns } } as T;
+            }
+            return request<T>(method, params);
+        });
+        f.native.notify('turn/started', { threadId: 'child', turn: { id: 'turn104' } });
+        await vi.waitFor(() => expect(f.send).toHaveBeenCalled());
+        f.disconnect();
+        f.send.mockClear();
+        f.reconnect();
+        await vi.waitFor(() => expect(f.send).toHaveBeenCalledTimes(136));
+        expect(f.send.mock.calls.map(([body]) => body.message.message)).toEqual(turns.slice(104).map(t => t.items[0].text));
+    });
+    it('checks a known older Web input on demand when the local queue ledger is missing', async () => {
+        const f = await fixture([], vi.fn(), true, { old: 'turn0' });
+        f.native.thread.historyMode = 'legacy';
+        f.native.thread.turns = [
+            { ...turns[0], items: [{ type: 'userMessage', clientUserMessageId: 'old' }] }, ...turns.slice(1)
+        ];
+        await f.root.activate();
+        const consumed = vi.spyOn(f.root.session, 'emitMessagesConsumed');
+        f.user({ content: { text: 'already executed' } }, 'old');
+        f.user({ content: { text: 'new input' } }, 'fresh');
+        await vi.waitFor(() => expect(f.native.queue.at(-1)?.clientUserMessageId).toBe('fresh'));
+        expect(f.native.queue).toHaveLength(1);
+        expect(consumed).toHaveBeenCalledWith(['old'], expect.anything());
+    });
+    it('does not use a truncated window to disprove a prior steer', async () => {
+        const f = await fixture();
+        f.native.thread.historyMode = 'legacy';
+        f.native.thread.turns = turns;
+        await f.root.refresh();
+        expect(f.send).toHaveBeenCalledTimes(100);
+        const old = await f.root.readThread('thread', 'turn1');
+        expect(old.turns).toEqual([expect.objectContaining({ id: 'turn1', items: turns[1].items })]);
+    });
+});
+
 describe('shared plan actions', () => {
     it.each(['legacy', 'paginated'])('pages %s history without requesting an unbounded snapshot', async historyMode => {
         const f = await fixture();
@@ -486,7 +561,12 @@ describe('shared plan actions', () => {
         f.native.thread.turns = [{ id: 'large-turn', status: 'completed', items: [{ id: 'answer', type: 'agentMessage', text: 'Preserved answer' }] }];
         const requests = vi.spyOn(f.root.client, 'request');
         await f.root.refresh();
-        expect(requests).toHaveBeenCalledWith('thread/items/list', expect.objectContaining({ threadId: 'thread', turnId: 'large-turn', limit: 20 }));
+        if (historyMode === 'legacy') {
+            expect(requests).toHaveBeenCalledWith('thread/turns/list', expect.objectContaining({ sortDirection: 'desc', itemsView: 'full' }));
+            expect(requests.mock.calls.some(([method]) => method === 'thread/items/list')).toBe(false);
+        } else {
+            expect(requests).toHaveBeenCalledWith('thread/items/list', expect.objectContaining({ threadId: 'thread', turnId: 'large-turn', limit: 20 }));
+        }
         expect(requests.mock.calls.some(([method, params]) => method === 'thread/read' && (params as { includeTurns?: boolean })?.includeTurns === true)).toBe(false);
         expect(f.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'message', message: 'Preserved answer' }), expect.any(String));
     });

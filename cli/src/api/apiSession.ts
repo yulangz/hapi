@@ -234,7 +234,11 @@ function hasSameJsonValue(left: unknown, right: unknown): boolean {
 
 export class ApiSessionClient extends EventEmitter {
     private reconnectHandler: (() => void) | null = null
-    onReconnect(handler: (() => void) | null): void { this.reconnectHandler = handler }
+    private disconnectHandler?: () => void
+    onReconnect(handler: (() => void) | null, onDisconnect?: () => void): void {
+        this.reconnectHandler = handler
+        this.disconnectHandler = onDisconnect
+    }
     private readonly token: string
     readonly sessionId: string
     private metadata: Metadata | null
@@ -352,6 +356,7 @@ export class ApiSessionClient extends EventEmitter {
 
         this.socket.on('disconnect', (reason) => {
             logger.debug('[API] Socket disconnected:', reason)
+            this.disconnectHandler?.()
             this.rpcHandlerManager.onSocketDisconnect()
             this.terminalManager.closeAll()
             if (this.hasConnectedOnce) {
