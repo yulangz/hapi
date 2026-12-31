@@ -19,6 +19,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     private happyServer: { stop: () => void } | null = null;
     private readonly abortController = new AbortController();
     private prompting = false;
+    private switchAfterDrain = false;
     private displayModel: string | null = null;
     private displayPermissionMode: PermissionMode | null = null;
     private currentBackendModel: string | null = null;
@@ -33,7 +34,7 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     public async launch(): Promise<RemoteLauncherExitReason> {
         return this.start({
             onExit: () => this.handleExitFromUi(),
-            onSwitchToLocal: () => this.handleSwitchFromUi()
+            onSwitchToLocal: () => this.handleSwitchRequest()
         });
     }
 
@@ -190,10 +191,14 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                 this.prompting = false;
                 session.onThinkingChange(false);
                 await this.permissionHandler?.cancelAll('Prompt finished');
-                if (session.queue.size() === 0 && !this.shouldExit) {
+                if (session.queue.size() === 0 && !this.shouldExit && !this.switchAfterDrain) {
                     sendReady();
                 }
             }
+            if (this.switchAfterDrain && session.queue.size() === 0) break;
+        }
+        if (this.switchAfterDrain && !this.shouldExit) {
+            await this.requestExit('switch', () => this.handleAbort());
         }
     }
 
@@ -321,11 +326,17 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
         await this.requestExit('exit', () => this.handleAbort());
     }
 
-    private async handleSwitchFromUi(): Promise<void> {
-        await this.requestExit('switch', () => this.handleAbort());
-    }
-
     private async handleSwitchRequest(): Promise<void> {
+        if (this.shouldExit || this.switchAfterDrain) return;
+        // BaseLocalLauncher immediately switches back if handed a non-empty queue.
+        // Keep the normal remote loop and its consumption acknowledgements until idle.
+        if (this.session.queue.size() > 0) {
+            this.switchAfterDrain = true;
+            const message = 'Kimi will finish the current turn and queued messages remotely before switching to local mode.';
+            this.session.sendSessionEvent({ type: 'message', message });
+            this.messageBuffer.addMessage(message, 'status');
+            return;
+        }
         await this.requestExit('switch', () => this.handleAbort());
     }
 }

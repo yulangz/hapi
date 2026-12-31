@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MessageQueue2 } from '@/utils/MessageQueue2'
+import { BaseLocalLauncher } from '@/modules/common/launcher/BaseLocalLauncher'
+import { RPC_METHODS } from '@hamlet/protocol/rpcMethods'
 import type { KimiMode } from './types'
 
 const harness = vi.hoisted(() => ({
     supportsResume: true,
+    onPrompt: vi.fn(async () => {}),
+    cancelPrompt: vi.fn(async () => {}),
     newSession: vi.fn(async () => 'kimi-session-1'),
     resume: vi.fn(async () => 'native'),
     load: vi.fn(async () => 'native'),
@@ -20,8 +24,9 @@ vi.mock('./utils/kimiBackend', () => ({
         setModel: vi.fn(async () => {}),
         prompt: vi.fn(async (_sessionId: string, content: unknown[]) => {
             harness.prompts.push(content)
+            await harness.onPrompt()
         }),
-        cancelPrompt: vi.fn(async () => {}),
+        cancelPrompt: harness.cancelPrompt,
         respondToPermission: vi.fn(async () => {}),
         onStderrError: vi.fn(),
         setSessionInfoUpdateListener: vi.fn(),
@@ -51,11 +56,13 @@ vi.mock('@/ui/logger', () => ({
 
 import { kimiRemoteLauncher } from './kimiRemoteLauncher'
 
-function createSession() {
+function createSession(preloadFollowUp = true) {
     const queue = new MessageQueue2<KimiMode>((mode) => JSON.stringify(mode))
     queue.pushIsolateAndClear('first', { permissionMode: 'default', model: 'kimi-k2' })
-    queue.push('second', { permissionMode: 'default', model: 'kimi-k2' })
-    queue.close()
+    if (preloadFollowUp) {
+        queue.push('second', { permissionMode: 'default', model: 'kimi-k2' })
+        queue.close()
+    }
 
     const session = {
         path: '/tmp/kimi-test',
@@ -79,6 +86,58 @@ function createSession() {
 describe('kimiRemoteLauncher skill lookup instruction', () => {
     afterEach(() => {
         harness.prompts = []
+        harness.onPrompt.mockReset()
+        harness.cancelPrompt.mockClear()
+    })
+
+    it.each([RPC_METHODS.Abort, RPC_METHODS.Switch])('handles %s with a follow-up queued during a turn', async method => {
+        const session = createSession(false)
+        const consumed = vi.fn()
+        session.queue.onBatchConsumed = consumed
+        const register = session.client.rpcHandlerManager.registerHandler
+        harness.onPrompt.mockImplementationOnce(async () => {
+            const handler = register.mock.calls.find(([key]) => key === method)?.[1]
+            session.queue.push('second', { permissionMode: 'default', model: 'kimi-k2' }, 'follow-up')
+            if (method === RPC_METHODS.Abort) session.queue.close()
+            expect(session.queue.size()).toBe(1)
+            await handler()
+            if (method === RPC_METHODS.Switch) await handler()
+        })
+        const reason = await kimiRemoteLauncher(session as never, { model: 'kimi-k2' })
+        expect(harness.prompts).toEqual([
+            [{ type: 'text', text: 'first' }],
+            [{ type: 'text', text: 'second' }]
+        ])
+        expect(session.queue.size()).toBe(0)
+        expect(consumed.mock.calls).toEqual([[['follow-up']]])
+        if (method === RPC_METHODS.Abort) {
+            expect(harness.cancelPrompt).toHaveBeenCalledOnce()
+            expect(reason).toBe('exit')
+            return
+        }
+        expect(reason).toBe('switch')
+        expect(harness.cancelPrompt).not.toHaveBeenCalled()
+        const notices = session.sendSessionEvent.mock.calls.filter(([event]) => /queued.*local/i.test(event.message))
+        expect(notices).toHaveLength(1)
+        const launch = vi.fn(async () => {})
+        const local = new BaseLocalLauncher({
+            label: 'kimi', failureLabel: 'failed', launch, queue: session.queue,
+            rpcHandlerManager: session.client.rpcHandlerManager,
+            sendFailureMessage: vi.fn(), recordLocalLaunchFailure: vi.fn()
+        })
+        expect(await local.run()).toBe('exit')
+        expect(launch).toHaveBeenCalledOnce()
+    })
+
+    it('switches immediately when no follow-up is queued', async () => {
+        const session = createSession(false)
+        harness.onPrompt.mockImplementationOnce(async () => {
+            const register = session.client.rpcHandlerManager.registerHandler
+            await register.mock.calls.find(([key]) => key === RPC_METHODS.Switch)?.[1]()
+        })
+        expect(await kimiRemoteLauncher(session as never, { model: 'kimi-k2' })).toBe('switch')
+        expect(harness.cancelPrompt).toHaveBeenCalledOnce()
+        expect(harness.prompts).toHaveLength(1)
     })
 
     it('prefers resume without replay and keeps legacy load support', async () => {
