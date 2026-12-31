@@ -564,6 +564,8 @@ export default {
   'media.displayed.video': 'Displayed video',
   'media.displayed.audio': 'Displayed audio',
   'media.displayed.file': 'Displayed file',
+  'media.displayed.prepareDownload': 'Prepare download',
+  'media.displayed.download': 'Download',
   'media.displayed.header': '{label}: {fileName}',
   'media.displayed.unavailable': '{label} is unavailable. {error}',
 

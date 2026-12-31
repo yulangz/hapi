@@ -52,6 +52,7 @@ function isGeneratedImageBlock(value: unknown): value is GeneratedImageBlock {
     return true
 }
 
+const FILE_ACTION_CLASS = 'flex w-full items-center justify-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-sm font-medium text-[var(--app-fg)]'
 const MIN_INLINE_IMAGE_DIMENSION = 64
 
 /** Scale tiny icons up for readability without exploding skinny/tall images. */
@@ -77,7 +78,8 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
     const isImage = isInlineImageMimeType(props.block.mimeType)
     const isFile = !isVideo && !isAudio && !isImage
     const mediaLabel = t(inlineMediaLabelKey(props.block.mimeType))
-    const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName: props.block.fileName })
+    const { title, fileName } = props.block
+    const mediaHeader = t('media.displayed.header', { label: mediaLabel, fileName })
     // Non-image media can be tens of MB; wait for explicit user intent before downloading.
     const shouldFetch = isImage || loadMedia
 
@@ -137,7 +139,10 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
 
     return (
         <div className="max-w-[92%] rounded-2xl border border-[var(--app-border)] bg-[var(--app-tool-card-bg)] p-3">
-            <div className="mb-2 min-w-0 truncate text-xs font-medium text-[var(--app-hint)]">
+            {title && title !== fileName ? (
+                <div className="mb-1 text-sm font-medium [overflow-wrap:anywhere]">{title}</div>
+            ) : null}
+            <div className="mb-2 whitespace-pre-wrap text-xs font-medium text-[var(--app-hint)] [overflow-wrap:anywhere]">
                 {mediaHeader}
             </div>
             {objectUrl ? (
@@ -160,18 +165,19 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 ) : isFile ? (
                     <a
                         href={objectUrl}
-                        download={props.block.fileName}
-                        className="flex items-center gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-4 py-3 text-sm font-medium text-[var(--app-fg)]"
+                        download={fileName}
+                        aria-label={t('files.directories.downloadNamed', { name: fileName })}
+                        className={FILE_ACTION_CLASS}
                     >
-                        <FileIcon fileName={props.block.fileName} size={24} />
-                        <span className="min-w-0 truncate">Download {props.block.fileName}</span>
+                        <FileIcon fileName={fileName} size={24} />
+                        <span>{t('media.displayed.download')}</span>
                     </a>
                 ) : (
                     <div className="flex min-h-32 min-w-[12rem] items-center justify-center rounded-xl bg-[var(--app-subtle-bg)]">
                         <ImagePreview
                             src={objectUrl}
-                            fileName={props.block.fileName}
-                            label={props.block.fileName}
+                            fileName={fileName}
+                            label={fileName}
                             buttonClassName="block max-h-[min(28rem,60vh)] max-w-full cursor-zoom-in rounded-xl text-left"
                             imageClassName="max-h-[min(28rem,60vh)] max-w-full rounded-xl object-contain"
                             imageStyle={imageStyle}
@@ -186,12 +192,13 @@ export function GeneratedImageCard(props: { block: GeneratedImageBlock }) {
                 <button
                     type="button"
                     onClick={() => setLoadMedia(true)}
-                    className="flex h-48 w-72 max-w-full items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm font-medium text-[var(--app-fg)]"
+                    className={isFile ? FILE_ACTION_CLASS : 'flex h-48 w-72 max-w-full items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-subtle-bg)] text-sm font-medium text-[var(--app-fg)]'}
                 >
-                    {isVideo ? 'Load video' : isAudio ? 'Load audio' : 'Prepare download'}
+                    {isFile ? <FileIcon fileName={fileName} size={24} /> : null}
+                    {isVideo ? 'Load video' : isAudio ? 'Load audio' : t('media.displayed.prepareDownload')}
                 </button>
             ) : (
-                <div className="h-48 w-72 max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)]" />
+                <div className={`max-w-full animate-pulse rounded-xl bg-[var(--app-subtle-bg)] ${isFile ? 'h-12' : 'h-48 w-72'}`} />
             )}
         </div>
     )

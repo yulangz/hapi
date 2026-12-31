@@ -95,6 +95,7 @@ public func projectChatBlock(_ block: ChatBlock) -> JSONValue {
         projected["localId"] = localIdValue(image.localId)
         projected["imageId"] = .string(image.imageId)
         projected["fileName"] = .string(image.fileName)
+        if let title = image.title { projected["title"] = .string(title) }
         projected["mimeType"] = image.mimeType.map { JSONValue.string($0) } ?? .null
         return .object(projected)
     case .agentEvent(let eventBlock):

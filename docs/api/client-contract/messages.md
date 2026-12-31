@@ -96,7 +96,7 @@ Reference: `web/src/chat/normalizeUser.ts`.
 | `error` | `message: string` | Error event row. |
 | `tool-call` | `callId`, `name?`, `input?`, `description?`, `nativeTitle?/title?`, `nativeKind?/kind?`, `progress?` | Open a tool card keyed by `callId`. |
 | `tool-call-result` | `callId`, `output`, `is_error?` | Complete the tool card with the same `callId`. |
-| `generated-image` | `imageId`/`image_id`, `fileName`/`file_name`, `mimeType`/`mime_type`, `id?`, `source?` | Inline generated image (fetch via the images REST endpoint). Missing `imageId` ⇒ drop. |
+| `generated-image` | `imageId`/`image_id`, `fileName`/`file_name`, `title?`, `mimeType`/`mime_type`, `id?`, `source?` | Generated media or file. Fetch by `imageId` via the [media endpoint](rest.md#generated-images). Drop if missing. Show a distinct, nonblank `title` above the original `fileName`. Always use the filename for downloads. For legacy Hamlet messages, the Hub can recover the name from an attachment granted to this session and expose the old label as `title`. |
 | `context_compacted` | `trigger?`, `preTokens`/`pre_tokens` | `compact` event row. |
 | `compact-summary` | `summary`, `tokensBefore?`, `estimatedTokensAfter?` | `compact-summary` event row. |
 | `token_count` | `info: {last \| total \| …}`, `thread_id?`, `scope?` | Usage sample (event). Prefer `info.last*` over `info.total*`; `context_tokens` falls back to `input_tokens`; `modelContextWindow` → `context_window`. Unparseable usage ⇒ drop. |

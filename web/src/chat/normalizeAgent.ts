@@ -1031,6 +1031,7 @@ export function normalizeAgentRecord(
                     type: 'generated-image',
                     imageId,
                     fileName: asString(data.fileName ?? data.file_name) ?? 'generated-image',
+                    title: asString(data.title)?.trim() || undefined,
                     mimeType: asString(data.mimeType ?? data.mime_type),
                     uuid,
                     parentUUID: null,

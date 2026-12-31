@@ -81,6 +81,22 @@ function decryptedMessage(id: string, content: unknown, createdAt: number): Decr
 }
 
 describe('reduceChatBlocks', () => {
+    it('preserves a separate media title across normalization and reconciliation', () => {
+        const render = (title: string) => {
+            const message = normalizeDecryptedMessage(decryptedMessage('media', {
+                role: 'agent',
+                content: {
+                    type: 'codex',
+                    data: { type: 'generated-image', imageId: 'hamlet:item', fileName: 'notes.md', title }
+                }
+            }, 1))
+            return reduceChatBlocks([message!], null).blocks
+        }
+        const previous = new Map(render('First').map(block => [block.id, block]))
+        const { blocks } = reconcileChatBlocks(render('Revised'), previous)
+        expect(blocks).toMatchObject([{ kind: 'generated-image', fileName: 'notes.md', title: 'Revised' }])
+    })
+
     it('renders Codex proposed plan tool messages as a completed plan card', () => {
         const plan = '# Plan\n\n1. Inspect\n2. Implement'
         const messages = [

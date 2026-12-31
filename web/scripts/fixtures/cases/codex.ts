@@ -242,7 +242,7 @@ export const codexCases: FixtureCase[] = [
     },
     {
         name: 'codex-generated-image',
-        description: 'Codex family: generated-image becomes a generated-image block keeping {imageId, fileName, mimeType}; the wire source (inline media provenance) and sourceImageId are web rendering concerns and are dropped by the projection.',
+        description: 'Codex family: generated-image becomes a generated-image block keeping imageId, fileName, optional title and mimeType. The projection drops source and sourceImageId.',
         messages: [
             wireMessage({
                 id: 'msg-codex-521',
@@ -264,6 +264,24 @@ export const codexCases: FixtureCase[] = [
                                 flavor: 'codex',
                                 toolCallId: 'call_img_58210'
                             }
+                        }
+                    }
+                }
+            }),
+            wireMessage({
+                id: 'msg-codex-522',
+                seq: 2,
+                createdAt: T0 + 1000,
+                content: {
+                    role: 'agent',
+                    content: {
+                        type: 'codex',
+                        data: {
+                            type: 'generated-image',
+                            imageId: 'hamlet:release',
+                            title: '  发布说明  ',
+                            fileName: '说明.tar.gz',
+                            mimeType: 'application/octet-stream'
                         }
                     }
                 }

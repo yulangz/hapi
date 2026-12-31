@@ -835,6 +835,7 @@ func reduceTimeline(_ messages: [NormalizedMessage], context: ReducerContext) ->
                         invokedAt: msg.invokedAt,
                         imageId: image.imageId,
                         fileName: image.fileName,
+                        title: image.title,
                         mimeType: image.mimeType,
                         source: image.source,
                         meta: msg.meta

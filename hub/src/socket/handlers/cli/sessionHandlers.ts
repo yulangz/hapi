@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type { CopilotAgentMode } from '@hamlet/protocol'
 import type { AgentState, CodexCollaborationMode, Metadata, PermissionMode } from '@hamlet/protocol/types'
 import { getReasoningStreamId, isRedundantGoalStatusEventContent } from '@hamlet/protocol/messages'
+import { restoreDisplayMediaName } from '../../../hamlet/displayMedia'
 import type { Store, StoredSession } from '../../../store'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import { extractTodoWriteTodosFromMessageContent } from '../../../sync/todos'
@@ -260,7 +261,7 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
                 id: msg.id,
                 seq: msg.seq,
                 localId: msg.localId,
-                content: msg.content,
+                content: restoreDisplayMediaName(store, sid, msg.content),
                 createdAt: msg.createdAt,
                 invokedAt: msg.invokedAt
             }

@@ -1,5 +1,5 @@
 {
-    "description": "Codex family: generated-image becomes a generated-image block keeping {imageId, fileName, mimeType}; the wire source (inline media provenance) and sourceImageId are web rendering concerns and are dropped by the projection.",
+    "description": "Codex family: generated-image becomes a generated-image block keeping imageId, fileName, optional title and mimeType. The projection drops source and sourceImageId.",
     "expected": {
         "blocks": [
             {
@@ -10,6 +10,16 @@
                 "kind": "generated-image",
                 "localId": null,
                 "mimeType": "image/png"
+            },
+            {
+                "createdAt": 1755000001000,
+                "fileName": "说明.tar.gz",
+                "id": "msg-codex-522:0",
+                "imageId": "hamlet:release",
+                "kind": "generated-image",
+                "localId": null,
+                "mimeType": "application/octet-stream",
+                "title": "发布说明"
             }
         ],
         "hasReadyEvent": false,
@@ -23,6 +33,16 @@
                 "kind": "generated-image",
                 "localId": null,
                 "mimeType": "image/png"
+            },
+            {
+                "createdAt": 1755000001000,
+                "fileName": "说明.tar.gz",
+                "id": "msg-codex-522:0",
+                "imageId": "hamlet:release",
+                "kind": "generated-image",
+                "localId": null,
+                "mimeType": "application/octet-stream",
+                "title": "发布说明"
             }
         ]
     },
@@ -54,6 +74,25 @@
                 "id": "msg-codex-521",
                 "localId": null,
                 "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "fileName": "说明.tar.gz",
+                            "imageId": "hamlet:release",
+                            "mimeType": "application/octet-stream",
+                            "title": "  发布说明  ",
+                            "type": "generated-image"
+                        },
+                        "type": "codex"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000001000,
+                "id": "msg-codex-522",
+                "localId": null,
+                "seq": 2
             }
         ],
         "options": {

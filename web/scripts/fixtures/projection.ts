@@ -104,6 +104,7 @@ export function projectChatBlock(block: ChatBlock): JsonObject {
             projected.localId = block.localId
             projected.imageId = block.imageId
             projected.fileName = block.fileName
+            if (block.title) projected.title = block.title
             projected.mimeType = block.mimeType
             return projected
         case 'agent-event':

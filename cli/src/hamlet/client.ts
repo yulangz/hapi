@@ -375,7 +375,8 @@ export class HamletClient {
                             session.sendAgentMessage({
                                 type: 'generated-image',
                                 imageId: 'hamlet:' + ref.attachment_id,
-                                fileName: p.title ?? ref.name,
+                                fileName: ref.name,
+                                title: p.title?.trim() || null,
                                 mimeType: ref.mime,
                                 id: randomUUID(),
                                 source: { ingress: 'mcp', toolName: 'display_media' },

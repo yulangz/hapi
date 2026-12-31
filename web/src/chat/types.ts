@@ -88,6 +88,7 @@ export type GeneratedImageContent = {
     type: 'generated-image'
     imageId: string
     fileName: string
+    title?: string
     mimeType: string | null
     uuid: string
     parentUUID: string | null
@@ -299,6 +300,7 @@ export type GeneratedImageBlock = {
     invokedAt?: number | null
     imageId: string
     fileName: string
+    title?: string
     mimeType: string | null
     source?: InlineMediaSource
     roundSummary?: RoundSummary

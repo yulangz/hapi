@@ -41,6 +41,20 @@ function makeExport(
 }
 
 describe('serializeSessionMarkdown', () => {
+    it.each([
+        ['  安装说明  ', '安装说明 (说明.tar.gz)'],
+        ['说明.tar.gz', '说明.tar.gz'],
+        [undefined, '说明.tar.gz']
+    ])('exports media title %s separately from the original name', (title, label) => {
+        const markdown = serializeSessionMarkdown(makeExport([{
+            id: 'media', seq: 1, localId: null, createdAt: 1000, invokedAt: null, scheduledAt: null,
+            content: { role: 'agent', content: { type: 'codex', data: {
+                type: 'generated-image', imageId: 'hamlet:item', fileName: '说明.tar.gz', title
+            } } }
+        }]))
+        expect(markdown.trim().split('\n').at(-1)).toBe(`- Generated image: ${label}`)
+    })
+
     it('serializes user and assistant messages from one export payload', () => {
         const markdown = serializeSessionMarkdown(makeExport([
             {

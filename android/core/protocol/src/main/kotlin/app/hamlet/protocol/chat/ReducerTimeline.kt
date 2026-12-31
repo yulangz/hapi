@@ -825,6 +825,7 @@ fun reduceTimeline(
                                 invokedAt = msg.invokedAt,
                                 imageId = c.imageId,
                                 fileName = c.fileName,
+                                title = c.title,
                                 mimeType = c.mimeType,
                                 source = c.source,
                                 meta = msg.meta,

@@ -1022,6 +1022,7 @@ func normalizeAgentRecord(
             guard let imageId = asString(jsCoalesce(data["imageId"], data["image_id"])), !imageId.isEmpty else { return nil }
             let uuid = asString(data["id"]) ?? messageId
             let source = InlineMediaSource.fromWire(data["source"])
+            let title = asString(data["title"])?.trimmingCharacters(in: .whitespacesAndNewlines)
             return NormalizedMessage(
                 id: messageId,
                 localId: localId,
@@ -1029,6 +1030,7 @@ func normalizeAgentRecord(
                 content: .agent([.generatedImage(GeneratedImageContent(
                     imageId: imageId,
                     fileName: asString(jsCoalesce(data["fileName"], data["file_name"])) ?? "generated-image",
+                    title: title?.isEmpty == false ? title : nil,
                     mimeType: asString(jsCoalesce(data["mimeType"], data["mime_type"])),
                     uuid: uuid,
                     parentUUID: nil,

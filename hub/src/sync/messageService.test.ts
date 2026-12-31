@@ -15,6 +15,7 @@ import { MessageService } from './messageService'
 import type { EventPublisher } from './eventPublisher'
 import { Store } from '../store'
 import type { Server } from 'socket.io'
+import { AgentConfig } from '@hamlet/protocol/hamlet'
 import { SESSION_EXPORT_MESSAGE_LIMIT } from '@hamlet/protocol/sessionExport'
 import type { Session, SyncEvent } from '@hamlet/protocol/types'
 
@@ -1811,4 +1812,30 @@ describe('MessageService.sweepImmediateQueuedOnSessionEnd — scheduled rows are
         const stillQueued = store.messages.getUninvokedLocalMessages(session.id)
         expect(stillQueued.find((m) => m.localId === 'local-future')?.invokedAt).toBeNull()
     })
+})
+
+it('recovers legacy Hamlet media names only within the attachment grant and leaves history intact', () => {
+    const store = makeStore()
+    try {
+        store.machines.getOrCreateMachine('hub', {}, null, 'default')
+        const agent = store.hamlet.register('default', null, 'main', AgentConfig.parse({
+            machine_id: 'hub', directory: '/tmp', name: 'owner', description: 'owner', prompt: 'start'
+        }))
+        const owner = store.sessions.getOrCreateSession('owner', {}, null, 'default', undefined, undefined, undefined, agent.id)
+        const other = makeSession(store, 'other')
+        store.hamlet.addAttachment('item', owner.id, '说明.tar.gz', 'application/octet-stream', 8)
+        const service = new MessageService(store, makeIo(() => {}), makePublisher() as unknown as EventPublisher)
+        const data = { type: 'generated-image', imageId: 'hamlet:item', fileName: 'Release 1.0' }
+        const original = { role: 'agent', content: { type: 'codex', data } }
+        for (const session of [owner, other]) store.messages.addMessage(session.id, original)
+        const page = (id: string) => service.getMessagesPage(id, { limit: 10 }).messages[0].content
+        expect(page(owner.id)).toMatchObject({ content: { data: { fileName: '说明.tar.gz', title: 'Release 1.0' } } })
+        expect(page(other.id)).toEqual(original)
+        for (const session of [owner, other]) {
+            const result = service.getSessionExport(session.id, toProtocolSession(session))
+            if (result.type !== 'success') throw new Error('Expected success export')
+            expect(result.payload.messages[0].content).toEqual(page(session.id))
+        }
+        expect(store.messages.getMessages(owner.id)[0].content).toEqual(original)
+    } finally { store.close() }
 })

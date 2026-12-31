@@ -53,6 +53,29 @@ function reasoningTextOf(message: { content: unknown }): string {
 }
 
 describe('cli session handlers', () => {
+    it('restores the attachment name on live display_media events from older Runners', () => {
+        const store = new Store(':memory:')
+        try {
+            const session = store.sessions.getOrCreateSession('media', {}, null, 'default')
+            store.hamlet.attachment = (id, agent) => id === 'item' && agent === session.id
+                ? { id, name: 'notes.md', mime: 'text/markdown', size: 8 }
+                : null
+            const socket = new FakeSocket(), events: SyncEvent[] = []
+            registerSessionHandlers(socket as unknown as CliSocketWithData, {
+                store,
+                resolveSessionAccess: () => ({ ok: true, value: session }),
+                emitAccessError: () => {}, onWebappEvent: event => { events.push(event) }
+            })
+            const data = { type: 'generated-image', imageId: 'hamlet:item', fileName: 'Title.pdf' }
+            socket.trigger('message', {
+                sid: session.id, message: { role: 'agent', content: { type: AGENT_MESSAGE_PAYLOAD_TYPE, data } }
+            })
+            expect(events.find(event => event.type === 'message-received')).toMatchObject({
+                message: { content: { content: { data: { ...data, fileName: 'notes.md', title: 'Title.pdf' } } } }
+            })
+        } finally { store.close() }
+    })
+
     it('stores and broadcasts a late Codex phase under a new row with the same data ID', () => {
         const store = new Store(':memory:')
         try {
