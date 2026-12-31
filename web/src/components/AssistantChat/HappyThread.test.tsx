@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState, type ComponentProps } from 'react'
+import { HappyChatProvider, type HappyChatContextValue } from './context'
+import { HappyUserMessage } from './messages/UserMessage'
 import { I18nProvider } from '@/lib/i18n-context'
 import {
     ConversationOutlinePanel,
     captureScrollAnchor,
+    collectTurnSnapshots,
     getHistoryCoverageRetryDelay,
     getPullToLoadState,
     getScrollIntent,
@@ -20,7 +23,7 @@ import {
     shouldShowScrollToBottomButton,
     ThreadMessagesById,
 } from '@/components/AssistantChat/HappyThread'
-import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
+import { AssistantRuntimeProvider, useExternalStoreRuntime, useAuiState } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import type { ConversationOutlineItem } from '@/chat/outline'
 
@@ -64,6 +67,139 @@ describe('nested scroll event ownership', () => {
 })
 
 describe('ThreadMessagesById', () => {
+    const event = (n: number): ThreadMessageLike => ({
+        role: 'user', id: 'e' + n, content: 'internal-' + n,
+        metadata: { custom: { kind: 'user', localId: 'hamlet-event:' + n, hamlet: {
+            kind: 'message', sender: 'worker', group: null, images: [], priority: 'normal'
+        } } }
+    })
+
+    function Transcript({ messages }: { messages: ThreadMessageLike[] }) {
+        const runtime = useExternalStoreRuntime({ messages, convertMessage: m => m, onNew: async () => {} })
+        function Row() {
+            const id = useAuiState(s => s.message.id)
+            const role = useAuiState(s => s.message.role)
+            if (id.startsWith('e')) return <HappyUserMessage />
+            return <div id={id} data-hamlet-message-role={role}>{id}</div>
+        }
+        return <I18nProvider>
+            <AssistantRuntimeProvider runtime={runtime}>
+                <HappyChatProvider value={{ hamletMain: true } as HappyChatContextValue}>
+                    <div className="happy-thread-messages">
+                        <ThreadMessagesById components={{ UserMessage: Row, AssistantMessage: Row }} />
+                    </div>
+                </HappyChatProvider>
+            </AssistantRuntimeProvider>
+        </I18nProvider>
+    }
+
+    it('bounds sharing in both directions and never includes hidden inputs', () => {
+        render(<Transcript messages={[
+            { role: 'user', id: 'H1', content: 'private' }, { role: 'assistant', id: 'A1', content: 'answer' },
+            event(5), event(6), { role: 'assistant', id: 'A2', content: 'answer' }
+        ]} />)
+        for (const expanded of [false, true]) {
+            if (expanded) fireEvent.click(screen.getByRole('button', { name: /2 Hamlet inputs/ }))
+            const turn = collectTurnSnapshots(screen.getByText('A2'))
+            expect(turn).toHaveLength(2)
+            expect(turn[0].text).toContain('internal-6')
+            expect(turn[0].html).toContain('data-hamlet-message-role="user"')
+            expect(turn[0].html).not.toMatch(/internal-5|H1|A1|data-hamlet-folded|aria-expanded=/)
+            expect(turn[1].text).toBe('A2')
+            if (expanded) {
+                const last = document.getElementById('hamlet-message-e6')!
+                expect(collectTurnSnapshots(last)).toEqual(turn)
+                const earlier = document.getElementById('hamlet-message-e5')!
+                expect(collectTurnSnapshots(earlier)).toHaveLength(1)
+            }
+            expect(collectTurnSnapshots(screen.getByText('A1')).map(row => row.text)).toEqual(['H1', 'A1'])
+        }
+    })
+
+    it('keeps an opened single input expanded as new inputs arrive', async () => {
+        const { rerender } = render(<Transcript messages={[event(5)]} />)
+        fireEvent.click(screen.getByRole('button', { name: /worker/ }))
+        expect(screen.getByText('internal-5')).toBeVisible()
+        rerender(<Transcript messages={[event(5), event(6)]} />)
+        expect(await screen.findByRole('button', { name: /2 Hamlet inputs/ })).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByText('internal-5')).toBeVisible()
+        expect(screen.getByText('internal-6')).toBeVisible()
+    })
+
+    it.each([false, true])('anchors a group across a history prepend (expanded=%s)', async expanded => {
+        const { container, rerender } = render(<Transcript messages={[event(5), event(6)]} />)
+        const group = () => container.querySelector<HTMLElement>('[data-hamlet-group]')!
+        const member = (n: number) => document.getElementById('hamlet-message-e' + n)!
+        const measure = (element: HTMLElement, top: number, bottom: number) =>
+            vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(rect({ top, bottom }))
+        if (expanded) fireEvent.click(screen.getByRole('button', { name: /2 Hamlet inputs/ }))
+        measure(container, 100, 400)
+        measure(group(), expanded ? -500 : 110, 620)
+        if (expanded) {
+            measure(member(5), -410, 60)
+            measure(member(6), 70, 620)
+        }
+        const anchor = captureScrollAnchor(container)!
+        rerender(<Transcript messages={[event(3), event(4), event(5), event(6)]} />)
+        const button = await screen.findByRole('button', { name: /4 Hamlet inputs/ })
+        expect(button).toHaveAttribute('aria-expanded', String(expanded))
+        if (expanded) measure(member(6), 270, 820)
+        else measure(group(), 310, 820)
+        expect(restoreScrollAnchor(container, anchor)).toBe(true)
+        expect(container.scrollTop).toBe(200)
+    })
+
+    it('folds adjacent events across pages and live updates, keeping user, assistant and compression boundaries', async () => {
+        const input = (n: number): ThreadMessageLike => ({
+            role: 'user', id: 'event-' + n, content: [{ type: 'text', text: 'same text' }],
+            metadata: { custom: { kind: 'user', localId: 'hamlet-event:' + n, hamlet: {
+                kind: 'message', sender: 'worker', group: null, images: [], priority: n === 2 ? 'urgent' : 'normal'
+            } } },
+        })
+        const user: ThreadMessageLike = { role: 'user', id: 'human', content: '[Hamlet · user text]' }
+        const answer: ThreadMessageLike = { role: 'assistant', id: 'reply', content: 'answer' }
+        const compact: ThreadMessageLike = { role: 'system', id: 'compact', content: 'compact' }
+        function Row() {
+            const id = useAuiState(s => s.message.id)
+            return <div id={'hamlet-message-' + id}>{id}</div>
+        }
+        function Harness({ messages }: { messages: ThreadMessageLike[] }) {
+            const runtime = useExternalStoreRuntime({ messages, convertMessage: m => m, onNew: async () => {} })
+            return (
+                <I18nProvider>
+                    <AssistantRuntimeProvider runtime={runtime}>
+                        <ThreadMessagesById components={{ UserMessage: Row, AssistantMessage: Row, SystemMessage: Row }} />
+                    </AssistantRuntimeProvider>
+                </I18nProvider>
+            )
+        }
+        const tail = [input(2), input(3), user, answer, input(4), compact, input(5), input(6)]
+        const { rerender } = render(<Harness messages={tail} />)
+        await waitFor(() => expect(screen.getAllByText('2 Hamlet inputs')).toHaveLength(2))
+        for (const id of ['human', 'reply', 'event-4', 'compact']) expect(screen.getByText(id)).toBeVisible()
+        const history = [input(1), ...tail, { ...input(6), id: 'duplicate' }, input(7)]
+        rerender(<Harness messages={history} />)
+        await waitFor(() => expect(screen.getAllByText('3 Hamlet inputs')).toHaveLength(2))
+        expect(screen.queryByText('event-2')).toBeNull()
+        const button = screen.getByRole('button', { name: /1 urgent/ })
+        fireEvent.click(button)
+        expect(button.getAttribute('aria-expanded')).toBe('true')
+        expect(screen.getByText('event-2')).toBeVisible()
+        expect(screen.queryByText('duplicate')).toBeNull()
+        fireEvent.click(button)
+        await act(async () => {
+            const target = await locateOutlineTargetMessage({
+                targetMessageId: 'event-2', findTarget: id => document.getElementById(id),
+                hasMoreMessages: () => false, loadOlderPreservingScroll: async () => false
+            })
+            expect(target).not.toBeNull()
+        })
+        expect(screen.getByText('event-2')).toBeVisible()
+        rerender(<Harness messages={history.map(message => ({ ...message }))} />)
+        await waitFor(() => expect(screen.getAllByText('3 Hamlet inputs')).toHaveLength(2))
+        expect(screen.getByText('event-2')).toBeVisible()
+    })
+
     it('does not crash when rewind shortens the transcript and then clears it', async () => {
         type TestMessage = { id: string; role: 'user' | 'assistant'; text: string }
         let setMessages!: (messages: TestMessage[]) => void

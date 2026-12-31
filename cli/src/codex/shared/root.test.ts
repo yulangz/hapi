@@ -162,9 +162,10 @@ describe('Hamlet deadline delivery', () => {
         await f.root.activate();
         // Activation starts a background child-history read.
         await new Promise(resolve => setImmediate(resolve));
+        const original = f.root.client.request.bind(f.root.client);
         const requests = vi.spyOn(f.root.client, 'request');
         const wake = () => f.rpc.get(RPC_METHODS.HamletInboxDue)!({});
-        return { ...f, requests, pull, pin, report, ack, wake };
+        return { ...f, requests, pull, pin, report, ack, wake, original };
     }
 
     it('serializes concurrent nudges, retries a lost Hub receipt and never interrupts or queues the snapshot', async () => {
@@ -327,6 +328,83 @@ describe('Hamlet deadline delivery', () => {
         expect(f.native.queue).toEqual([user]);
         expect(f.report.mock.calls).toEqual([[natural.id, 'release']]);
         expect(f.requests.mock.calls.some(([method]) => method.startsWith('turn/'))).toBe(false);
+    });
+
+    it.each(['completed', 'interrupted'])('does not hold the inbox during dequeue, compaction and a slow history read (%s)', async status => {
+        const f = await busy();
+        const natural = { ...batch, id: 'hamlet:natural' };
+        f.pull.mockResolvedValue(natural);
+        f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'busy', status: 'completed' } });
+        await vi.waitFor(() => expect(f.native.queue).toHaveLength(1));
+        const original = f.original;
+        const release = Promise.withResolvers<void>();
+        const reading = Promise.withResolvers<void>();
+        f.native.thread.historyMode = 'legacy';
+        f.requests.mockImplementation(async (method, params) => {
+            if (method === 'thread/turns/list') {
+                reading.resolve();
+                await release.promise;
+                return { data: [], nextCursor: 'old' };
+            }
+            return original(method, params);
+        });
+        try {
+            // Native dequeue precedes turn/started and the eventual userMessage.
+            f.native.queue.length = 0;
+            f.native.notify('thread/queue/changed', { threadId: 'thread' });
+            await reading.promise;
+            expect(f.report).toHaveBeenCalledWith(natural.id, 'uncertain');
+            f.native.notify('turn/started', { threadId: 'thread', turn: { id: 'compact' } });
+            f.native.notify('item/completed', { threadId: 'thread', turnId: 'compact', item: { type: 'contextCompaction', id: 'c' } });
+            f.native.notify('item/started', { threadId: 'thread', turnId: 'compact', item: { ...received, clientId: natural.id } });
+            await vi.waitFor(() => expect(f.report).toHaveBeenCalledWith(natural.id, 'delivered'));
+            f.pull.mockResolvedValue(batch);
+            await f.wake();
+            expect(f.requests.mock.calls.filter(([method]) => method === 'turn/steer')).toHaveLength(1);
+            f.native.notify('item/started', { threadId: 'thread', turnId: 'compact', item: received });
+            await vi.waitFor(() => expect(f.report).toHaveBeenCalledWith(batch.id, 'delivered'));
+            f.pull.mockResolvedValue(natural);
+            f.native.notify('turn/completed', { threadId: 'thread', turn: { id: 'compact', status } });
+            await vi.waitFor(() => expect(f.ack).toHaveBeenCalledWith(natural.id));
+            f.pull.mockResolvedValue(null);
+            expect(f.requests.mock.calls.filter(([method]) => method === 'thread/queue/add')).toHaveLength(1);
+            expect(f.requests.mock.calls.some(([method]) => method === 'turn/interrupt')).toBe(false);
+        } finally {
+            release.resolve();
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        expect(f.requests.mock.calls.filter(([method]) => method === 'thread/turns/list')).toHaveLength(1);
+    });
+
+    it('looks up an older missing receipt without releasing an uncertain claim, even across transport failures', async () => {
+        const f = await busy();
+        const id = 'hamlet:unconfirmed';
+        f.pull.mockResolvedValue({ id, reconcile_only: true, uncertain: true, events: [] });
+        let now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const latest = { id: 'latest', status: 'completed', items: [{ ...received, clientId: 'another' }] };
+        f.requests.mockRejectedValueOnce(new Error('offline'))
+            .mockResolvedValueOnce({ data: [latest], nextCursor: 'older' })
+            .mockResolvedValueOnce({ data: [latest], nextCursor: 'older' })
+            .mockResolvedValueOnce({ data: [{ id: 'older', status: 'interrupted', items: [
+                { type: 'userMessage', clientUserMessageId: id, content: [] }
+            ] }] });
+        for (let i = 0; i < 2; i++) {
+            await f.wake();
+            await new Promise(resolve => setImmediate(resolve));
+            await f.wake();
+            expect(f.requests).toHaveBeenCalledTimes(i + 1);
+            expect(f.report).not.toHaveBeenCalled();
+            now += 5001;
+        }
+        await f.wake();
+        clock.mockRestore();
+        await vi.waitFor(() => expect(f.report).toHaveBeenCalledWith(id, 'delivered'));
+        expect(f.requests.mock.calls.map(([name, params]) => [name, (params as { cursor?: string }).cursor])).toEqual([
+            ['thread/turns/list', undefined], ['thread/turns/list', undefined],
+            ['thread/turns/list', undefined], ['thread/turns/list', 'older']
+        ]);
+        expect(f.ack).not.toHaveBeenCalled();
     });
 
     it('reports a natural batch at native input acceptance, reserving final ACK for idle', async () => {

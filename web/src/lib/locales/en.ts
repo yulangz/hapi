@@ -351,6 +351,8 @@ export default {
   'hamlet.handoff.open': 'Open new main agent',
   'hamlet.handoff.retry': 'Retry handoff status',
   'hamlet.input.initial': 'Initial prompt',
+  'hamlet.input.groupCount': '{count} Hamlet inputs',
+  'hamlet.input.urgentCount': '{count} urgent',
   'hamlet.input.message': 'Agent message',
   'hamlet.input.doorbell': 'Doorbell',
   'hamlet.input.timer': 'Timer',

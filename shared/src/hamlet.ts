@@ -101,6 +101,7 @@ export const hamletTools = {
 export type HamletTool = keyof typeof hamletTools
 const ChatAttachment = z.object({ id, name: z.string(), mime: z.string(), caption: z.string().optional() })
 export const HamletChatSource = z.object({
+    priority: messagePriority,
     kind: z.enum(['initial', 'message', 'doorbell', 'timer', 'dream', 'handoff']),
     sender: z.string().nullable(),
     group: z.string().nullable(),

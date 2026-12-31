@@ -78,6 +78,22 @@ test('10:10 snapshot includes ABCD exactly once in sequence, excludes reminders 
     expect(db.batchEvents(child.id, snapshot.id)).toEqual([])
 })
 
+test('chat retains priority after an idle ACK or a confirmed steer, without duplicating history', () => {
+    for (const mode of ['idle', 'busy']) {
+        const seq = send(mode, 0, 'urgent')
+        const at = start + minute
+        const batch = mode === 'idle' ? db.claim(child.id)! : db.claimDue(child.id, at)!
+        if (mode === 'idle') db.recordInputs(child.id, batch.events)
+        db.confirmInbox(child.id, batch.id, at)
+        db.confirmInbox(child.id, batch.id, at)
+        db.ack(child.id, batch.id)
+        restart()
+        const rows = hub.messages.getMessages(child.id, 100).filter(row => row.localId === 'hamlet-event:' + seq)
+        expect(rows).toHaveLength(1)
+        expect(rows[0].content).toMatchObject({ meta: { hamlet: { kind: 'message', priority: 'urgent' } } })
+    }
+})
+
 test('persistent cooldown constrains normal only, high waits five minutes and urgent bypasses it', () => {
     // Shorten normal globally so the cooldown is observable.
     const shortNormal = () => new HamletStore((hub as unknown as { db: Database }).db,

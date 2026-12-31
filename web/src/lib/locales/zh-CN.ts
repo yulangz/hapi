@@ -355,6 +355,8 @@ export default {
   'hamlet.handoff.open': '打开新主 Agent',
   'hamlet.handoff.retry': '重新查询转接状态',
   'hamlet.input.initial': '初始提示词',
+  'hamlet.input.groupCount': '{count} 条 Hamlet 消息',
+  'hamlet.input.urgentCount': '紧急 {count} 条',
   'hamlet.input.message': 'Agent 来信',
   'hamlet.input.doorbell': 'Doorbell 事件',
   'hamlet.input.timer': '定时提醒',

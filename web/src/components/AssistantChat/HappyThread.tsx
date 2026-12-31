@@ -1,10 +1,11 @@
 import { standaloneHarnessLabel } from '@/lib/standaloneHarness'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
 import type { ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
-import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
+import type { HamletChatSource } from '@hamlet/protocol/hamlet'
+import type { HappyChatMessageMetadata, HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import type { Session, SessionMetadataSummary } from '@/types/api'
 import type { ConversationOutlineItem } from '@/chat/outline'
 import { getConversationMessageAnchorId } from '@/chat/outline'
@@ -14,7 +15,7 @@ import {
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
 import { HappyAssistantMessage } from '@/components/AssistantChat/messages/AssistantMessage'
-import { HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
+import { HamletInputExpansion, HappyUserMessage } from '@/components/AssistantChat/messages/UserMessage'
 import { HappySystemMessage } from '@/components/AssistantChat/messages/SystemMessage'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/Spinner'
@@ -109,6 +110,58 @@ function findNearestMessageElement(content: HTMLElement, clientY?: number): HTML
         }
     }
     return best
+}
+
+function turnSnapshotElement(row: HTMLElement): HTMLElement {
+    if (!row.hasAttribute('data-hamlet-group')) return row
+    // Match an ungrouped turn when open. Never export earlier inputs or hidden anchors.
+    const last = row.querySelector<HTMLElement>(':scope > [data-hamlet-input]:last-child')
+    if (last) return last
+    // The image exporter strips interactive controls, so copy just the visible summary.
+    const summary = document.createElement('div')
+    summary.dataset.hamletMessageRole = 'user'
+    summary.className = 'rounded-lg border px-3 py-2 text-xs'
+    const button = row.querySelector(':scope > button')
+    if (button) summary.append(...Array.from(button.childNodes, node => node.cloneNode(true)))
+    return summary
+}
+
+export function collectTurnSnapshots(target: HTMLElement): ShareTurnSnapshot[] {
+    // Only the final input in an open group owns the following assistant response.
+    let start: Element | null = target.matches('[data-hamlet-group] > [data-hamlet-input]:last-child')
+        ? target.parentElement
+        : target
+    while (start?.previousElementSibling && start.getAttribute('data-hamlet-message-role') !== 'user') {
+        start = start.previousElementSibling
+    }
+    if (!start || start.getAttribute('data-hamlet-message-role') !== 'user') {
+        start = target
+    }
+
+    const snapshots: ShareTurnSnapshot[] = []
+    let current: Element | null = start
+    while (current instanceof HTMLElement) {
+        if (current !== start && current.getAttribute('data-hamlet-message-role') === 'user') {
+            break
+        }
+        const role = current.getAttribute('data-hamlet-message-role')
+        if (role === 'user' || role === 'assistant') {
+            const element = turnSnapshotElement(current)
+            snapshots.push({
+                html: element.outerHTML,
+                text: (element.innerText || element.textContent || '').trim()
+            })
+        }
+        current = current.nextElementSibling
+    }
+
+    if (snapshots.length === 0) {
+        snapshots.push({
+            html: target.outerHTML,
+            text: (target.innerText || target.textContent || '').trim()
+        })
+    }
+    return snapshots
 }
 
 export function prependMissingUserSnapshot(
@@ -233,6 +286,19 @@ export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null 
         // assistant-ui joins consecutive tool cards into a single message.
         // At the window cap its height may be unchanged even as both ends move.
         const anchor: ScrollAnchor = { id: message.id, topOffset: rect.top - viewportRect.top }
+        // Group IDs change on prepend. Track the first visible input, or a stable
+        // folded member at the summary's position when the group is closed.
+        if (message.hasAttribute('data-hamlet-group')) {
+            const folded = message.querySelector<HTMLElement>('[data-hamlet-folded]')
+            if (folded) anchor.id = folded.id
+            for (const input of message.querySelectorAll<HTMLElement>(':scope > [data-hamlet-input][id]')) {
+                const inputRect = input.getBoundingClientRect()
+                if (inputRect.bottom <= viewportRect.top) continue
+                anchor.id = input.id
+                anchor.topOffset = inputRect.top - viewportRect.top
+                break
+            }
+        }
         for (const card of Array.from(message.querySelectorAll<HTMLElement>('[data-history-tool]'))) {
             const cardRect = card.getBoundingClientRect()
             if (cardRect.top >= viewportRect.bottom) break
@@ -266,6 +332,9 @@ export function restoreScrollAnchor(viewport: HTMLElement, anchor: ScrollAnchor)
         if (!target) return anchor.fallback ? restoreScrollAnchor(viewport, anchor.fallback) : false
     }
     const viewportRect = viewport.getBoundingClientRect()
+    if (target.hasAttribute('data-hamlet-folded')) {
+        target = target.closest<HTMLElement>('[data-hamlet-group]') ?? target
+    }
     const targetRect = target.getBoundingClientRect()
     viewport.scrollTop += targetRect.top - viewportRect.top - anchor.topOffset
     return true
@@ -286,6 +355,11 @@ export async function locateOutlineTargetMessage(options: LocateOutlineTargetOpt
         if (!loaded) {
             break
         }
+        target = options.findTarget(anchorId)
+    }
+    if (target?.hasAttribute('data-hamlet-folded')) {
+        target.closest('[data-hamlet-group]')?.querySelector('button')?.click()
+        await new Promise(resolve => requestAnimationFrame(resolve))
         target = options.findTarget(anchorId)
     }
     return target
@@ -392,28 +466,98 @@ const THREAD_MESSAGE_COMPONENTS = {
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.Unstable_MessageById>['components']
 
-/**
- * Render messages by stable id instead of their current array index.
- *
- * Rewind can replace a non-empty transcript with an empty one in a single
- * external-runtime update. Index-based providers may then ask assistant-ui
- * for message 0 while its lookup table is already empty. Stable id providers
- * unmount removed rows without consulting a stale index.
- */
-export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
-    const messageIds = unstable_useThreadMessageIds()
+type HamletRow = { id: string; source: HamletChatSource; text: string }
 
+function HamletInputGroup({ rows, components, expanded, toggle }: {
+    rows: HamletRow[]
+    components: ThreadMessageComponents
+    expanded: boolean
+    toggle: () => void
+}) {
+    const { t } = useTranslation()
+    const urgent = rows.filter(row => row.source.priority === 'urgent').length
+    const last = rows[rows.length - 1]
+    const preview = [last.source.sender ?? t(`hamlet.input.${last.source.kind}`), last.text.slice(0, 120).trim()]
+        .filter(Boolean).join(' · ')
     return (
-        <>
-            {messageIds.map((messageId) => (
-                <ThreadPrimitive.Unstable_MessageById
-                    key={messageId}
-                    messageId={messageId}
-                    components={components}
-                />
-            ))}
-        </>
+        <div id={`hamlet-group-${rows[0].id}`} data-hamlet-group={rows.length} data-hamlet-message-role="user"
+            className="flex min-w-0 flex-col gap-2 scroll-mt-4">
+            <button type="button" aria-expanded={expanded} onClick={toggle}
+                className="w-full min-w-0 cursor-pointer rounded-lg border border-[var(--app-border)] px-3 py-2 text-left text-xs hover:bg-sky-500/5">
+                <span className="flex flex-wrap items-center gap-2 font-semibold">
+                    <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                    {t('hamlet.input.groupCount', { count: rows.length })}
+                    {urgent > 0 && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-800 dark:text-amber-300">
+                        {t('hamlet.input.urgentCount', { count: urgent })}
+                    </span>}
+                </span>
+                {!expanded && <span className="mt-1 block truncate opacity-75">{preview}</span>}
+            </button>
+            {expanded ? (
+                rows.map(({ id }) => (
+                    <ThreadPrimitive.Unstable_MessageById key={id} messageId={id} components={components} />
+                ))
+            ) : (
+                // Preserve outline targets without mounting the full transcript or its attachments.
+                <div className="absolute" aria-hidden="true">
+                    {rows.map(({ id }) => <span key={id} id={getConversationMessageAnchorId(id)} data-hamlet-folded />)}
+                </div>
+            )}
+        </div>
     )
+}
+
+/** Group only adjacent, structured Hamlet inputs. Never classify by message text.
+ * Keep the original assistant-ui IDs, including across prepends and reconnects. */
+export function ThreadMessagesById({ components }: { components: ThreadMessageComponents }) {
+    const messages = useAuiState(s => s.thread.messages)
+    const groups = useMemo(() => {
+        const result: (string | HamletRow[])[] = []
+        const seen = new Set<string>()
+        for (const message of messages) {
+            const custom = message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+            const source = message.role === 'user' ? custom?.hamlet : undefined
+            if (!source) {
+                result.push(message.id)
+                continue
+            }
+            const event = custom?.localId
+            if (event && /^hamlet-event:\d+$/.test(event)) {
+                if (seen.has(event)) continue
+                seen.add(event)
+            }
+            const text = message.content.find(part => part.type === 'text')?.text ?? ''
+            const previous = result.at(-1)
+            const row = { id: message.id, source, text }
+            if (Array.isArray(previous)) previous.push(row)
+            else result.push([row])
+        }
+        return result
+    }, [messages])
+    const [expandedIds, setExpandedIds] = useState(() => new Set<string>())
+    return groups.map(group => {
+        if (typeof group === 'string') {
+            return <ThreadPrimitive.Unstable_MessageById key={group} messageId={group} components={components} />
+        }
+        const id = group[0].id
+        const grouped = group.length > 1
+        const expanded = group.some(row => expandedIds.has(row.id))
+        const toggle = () => setExpandedIds(previous => {
+            const next = new Set(previous)
+            for (const row of group) {
+                if (expanded) next.delete(row.id)
+                else next.add(row.id)
+            }
+            return next
+        })
+        return (
+            <HamletInputExpansion.Provider key={id} value={{ grouped, expanded, toggle }}>
+                {grouped
+                    ? <HamletInputGroup rows={group} components={components} expanded={expanded} toggle={toggle} />
+                    : <ThreadPrimitive.Unstable_MessageById messageId={id} components={components} />}
+            </HamletInputExpansion.Provider>
+        )
+    })
 }
 
 export function ConversationOutlinePanel(props: {
@@ -1695,36 +1839,7 @@ export function HappyThread(props: {
             return
         }
 
-        let start: Element | null = target
-        while (start?.previousElementSibling && start.getAttribute('data-hamlet-message-role') !== 'user') {
-            start = start.previousElementSibling
-        }
-        if (!start || start.getAttribute('data-hamlet-message-role') !== 'user') {
-            start = target
-        }
-
-        const snapshots: ShareTurnSnapshot[] = []
-        let current: Element | null = start
-        while (current instanceof HTMLElement) {
-            if (current !== start && current.getAttribute('data-hamlet-message-role') === 'user') {
-                break
-            }
-            const role = current.getAttribute('data-hamlet-message-role')
-            if (role === 'user' || role === 'assistant') {
-                snapshots.push({
-                    html: current.outerHTML,
-                    text: (current.innerText || current.textContent || '').trim()
-                })
-            }
-            current = current.nextElementSibling
-        }
-
-        if (snapshots.length === 0 && target instanceof HTMLElement) {
-            snapshots.push({
-                html: target.outerHTML,
-                text: (target.innerText || target.textContent || '').trim()
-            })
-        }
+        const snapshots = collectTurnSnapshots(target)
         if (snapshots.length === 0 && fallbackSnapshot) {
             snapshots.push(fallbackSnapshot)
         }
@@ -1815,7 +1930,7 @@ export function HappyThread(props: {
                                 </>
                             )}
                             <div className="happy-thread-messages flex flex-col gap-3">
-                                <ThreadMessagesById components={THREAD_MESSAGE_COMPONENTS} />
+                                <ThreadMessagesById key={props.sessionId} components={THREAD_MESSAGE_COMPONENTS} />
                             </div>
                         </div>
                     </div>
