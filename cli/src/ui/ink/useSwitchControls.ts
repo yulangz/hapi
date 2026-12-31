@@ -23,11 +23,14 @@ export function useSwitchControls(opts: {
     const [confirmationMode, setConfirmationMode] = useState<ConfirmationMode>(null);
     const [actionInProgress, setActionInProgress] = useState<ActionInProgress>(null);
     const confirmationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-    const exitConfirmed = useRef(false);
+    // Ink can deliver multiple keypresses before React commits the next render.
+    const confirmationRef = useRef<ConfirmationMode>(null);
+    const actionRef = useRef<ActionInProgress>(null);
     const { onExit, onSwitch, allowExitWhileSwitching } = opts;
     const confirmationTimeoutMs = opts.confirmationTimeoutMs ?? 15000;
 
     const resetConfirmation = useCallback(() => {
+        confirmationRef.current = null;
         setConfirmationMode(null);
         if (confirmationTimeoutRef.current) {
             clearTimeout(confirmationTimeoutRef.current);
@@ -36,6 +39,7 @@ export function useSwitchControls(opts: {
     }, []);
 
     const setConfirmationWithTimeout = useCallback((mode: Exclude<ConfirmationMode, null>) => {
+        confirmationRef.current = mode;
         setConfirmationMode(mode);
         if (confirmationTimeoutRef.current) {
             clearTimeout(confirmationTimeoutRef.current);
@@ -61,16 +65,17 @@ export function useSwitchControls(opts: {
     }, []);
 
     useInput(useCallback(async (input, key: ExtendedKey) => {
-        const switching = actionInProgress === 'switching';
+        const action = actionRef.current;
+        const confirmation = confirmationRef.current;
         const ctrlC = key.ctrl && input === 'c';
-        const canExitDuringSwitch = switching && allowExitWhileSwitching && ctrlC;
-        if (exitConfirmed.current || (actionInProgress && !canExitDuringSwitch)) {
+        const canExitDuringSwitch = action === 'switching' && allowExitWhileSwitching && ctrlC;
+        if (action && !canExitDuringSwitch) {
             return;
         }
 
         if (ctrlC) {
             if (!onExit) {
-                if (confirmationMode) {
+                if (confirmation) {
                     resetConfirmation();
                 }
                 try {
@@ -80,12 +85,12 @@ export function useSwitchControls(opts: {
                 }
                 return;
             }
-            if (confirmationMode === 'exit') {
-                exitConfirmed.current = true;
+            if (confirmation === 'exit') {
+                actionRef.current = 'exiting';
                 resetConfirmation();
                 setActionInProgress('exiting');
-                // A pending switch could finish during the normal display delay.
-                if (!switching) await new Promise(resolve => setTimeout(resolve, 100));
+                // RPC switches are invisible to this hook and can finish during the display delay.
+                if (!allowExitWhileSwitching) await new Promise(resolve => setTimeout(resolve, 100));
                 onExit();
             } else {
                 setConfirmationWithTimeout('exit');
@@ -108,24 +113,23 @@ export function useSwitchControls(opts: {
         const hasPrintableInput = typeof input === 'string' && input.length > 0;
 
         if (isSpace) {
-            if (confirmationMode === 'switch') {
+            if (confirmation === 'switch') {
                 resetConfirmation();
+                actionRef.current = 'switching';
                 setActionInProgress('switching');
                 await new Promise(resolve => setTimeout(resolve, 100));
-                if (!exitConfirmed.current) onSwitch?.();
+                if (actionRef.current === 'switching') onSwitch?.();
             } else {
                 setConfirmationWithTimeout('switch');
             }
             return;
         }
 
-        if (confirmationMode && hasPrintableInput && !isKeyRelease) {
+        if (confirmation && hasPrintableInput && !isKeyRelease) {
             resetConfirmation();
         }
     }, [
-        actionInProgress,
         allowExitWhileSwitching,
-        confirmationMode,
         onExit,
         onSwitch,
         resetConfirmation,

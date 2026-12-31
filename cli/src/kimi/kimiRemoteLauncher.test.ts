@@ -13,6 +13,7 @@ const harness = vi.hoisted(() => ({
     respondToPermission: vi.fn(async () => {}),
     onPrompt: vi.fn(async () => {}),
     cancelPrompt: vi.fn(async () => {}),
+    refreshSessionInfo: vi.fn(async () => {}),
     newSession: vi.fn(async () => 'kimi-session-1'),
     resume: vi.fn(async () => 'native'),
     load: vi.fn(async () => 'native'),
@@ -35,7 +36,7 @@ vi.mock('./utils/kimiBackend', () => ({
         respondToPermission: harness.respondToPermission,
         onStderrError: vi.fn(),
         setSessionInfoUpdateListener: vi.fn(),
-        refreshSessionInfo: vi.fn(async () => {}),
+        refreshSessionInfo: harness.refreshSessionInfo,
         onPermissionRequest: harness.onPermissionRequest,
         disconnect: vi.fn(async () => {})
     }))
@@ -96,6 +97,7 @@ describe('kimiRemoteLauncher', () => {
         harness.prompts = []
         harness.onPrompt.mockReset()
         harness.cancelPrompt.mockClear()
+        harness.refreshSessionInfo.mockClear()
         harness.onPermissionRequest.mockClear()
         harness.respondToPermission.mockClear()
         vi.restoreAllMocks()
@@ -165,6 +167,8 @@ describe('kimiRemoteLauncher', () => {
         ])
         expect(session.queue.size()).toBe(0)
         expect(consumed.mock.calls).toEqual([[['follow-up']]])
+        // Refresh only while staying remote. The final switch closes the ACP pipe.
+        expect(harness.refreshSessionInfo).toHaveBeenCalledTimes(method === RPC_METHODS.Abort ? 2 : 1)
         if (method === RPC_METHODS.Abort) {
             expect(harness.cancelPrompt).toHaveBeenCalledOnce()
             expect(reason).toBe('exit')
@@ -184,6 +188,33 @@ describe('kimiRemoteLauncher', () => {
         expect(launch).toHaveBeenCalledOnce()
     })
 
+    it.each(['terminal', 'RPC'])('honors exit while an immediate %s switch waits for the cancelled turn', async source => {
+        const terminal = captureTerminal()
+        const session = createSession(false)
+        const started = Promise.withResolvers<void>()
+        const finished = Promise.withResolvers<void>()
+        harness.onPrompt.mockImplementationOnce(async () => {
+            started.resolve()
+            // ACP cancellation is a notification. The prompt can settle much later.
+            await finished.promise
+        })
+        const launch = kimiRemoteLauncher(session as never, { model: 'kimi-k2' })
+        await started.promise
+        const register = session.client.rpcHandlerManager.registerHandler
+        const switchRpc = register.mock.calls.find(([key]) => key === RPC_METHODS.Switch)?.[1]
+        if (source === 'terminal') await terminal().onSwitchToLocal!()
+        else await switchRpc()
+        expect(harness.cancelPrompt).toHaveBeenCalledOnce()
+        await terminal().onExit()
+        await terminal().onExit()
+        await switchRpc()
+        finished.resolve()
+        expect(await launch).toBe('exit')
+        expect(harness.cancelPrompt).toHaveBeenCalledOnce()
+        expect(harness.refreshSessionInfo).not.toHaveBeenCalled()
+        expect(harness.prompts).toHaveLength(1)
+    })
+
     it('switches immediately when no follow-up is queued', async () => {
         const session = createSession(false)
         harness.onPrompt.mockImplementationOnce(async () => {
@@ -192,6 +223,7 @@ describe('kimiRemoteLauncher', () => {
         })
         expect(await kimiRemoteLauncher(session as never, { model: 'kimi-k2' })).toBe('switch')
         expect(harness.cancelPrompt).toHaveBeenCalledOnce()
+        expect(harness.refreshSessionInfo).not.toHaveBeenCalled()
         expect(harness.prompts).toHaveLength(1)
     })
 
