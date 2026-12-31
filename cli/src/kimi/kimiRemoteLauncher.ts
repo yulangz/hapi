@@ -126,10 +126,9 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
             session.sendSessionEvent({ type: 'ready' });
         };
 
-        while (!this.shouldExit) {
-            // A switch can be requested while ACP initializes and the last queued
-            // input cancelled before the first read. Never wait for new work then.
-            if (this.switchAfterDrain && session.queue.size() === 0) break;
+        // The last queued input can be withdrawn even during ACP initialization.
+        const leavingRemote = () => this.shouldExit || (this.switchAfterDrain && session.queue.size() === 0);
+        while (!leavingRemote()) {
             const batch = await session.queue.waitForMessagesAndGetAsString(this.abortController.signal);
             if (!batch) break;
 
@@ -181,7 +180,10 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
                 await backend.prompt(acpSessionId, promptContent, (message: AgentMessage) => {
                     this.handleAgentMessage(message);
                 });
-                void backend.refreshSessionInfo(acpSessionId, session.path);
+                // A fire-and-forget session/list can race with closing ACP stdin (EPIPE).
+                if (!leavingRemote()) {
+                    void backend.refreshSessionInfo(acpSessionId, session.path);
+                }
             } catch (error) {
                 const errorMessage = error instanceof Error ? error.message : String(error);
                 logger.warn('[kimi-remote] prompt failed', { message: errorMessage });
@@ -325,7 +327,12 @@ class KimiRemoteLauncher extends RemoteLauncherBase {
     }
 
     private async handleExitFromUi(): Promise<void> {
-        if (this.shouldExit) return;
+        if (this.shouldExit) {
+            // The switch already started cancellation. Change the destination
+            // before the prompt settles without sending a second session/cancel.
+            this.exitReason = 'exit';
+            return;
+        }
         await this.requestExit('exit', () => this.handleAbort());
     }
 

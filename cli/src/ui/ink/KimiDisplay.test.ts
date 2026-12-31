@@ -16,7 +16,7 @@ describe('KimiDisplay terminal controls', () => {
         vi.unstubAllGlobals()
     })
 
-    it.each(['remote', 'switch delay', 'draining'])('exits once on double Ctrl-C during %s', async phase => {
+    it.each(['remote', 'switch delay', 'draining', 'rapid keys'])('exits once on double Ctrl-C during %s', async phase => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
         const stdin = Object.assign(new PassThrough(), {
@@ -38,11 +38,22 @@ describe('KimiDisplay terminal controls', () => {
             })
         })
         expect(stdin.setRawMode).toHaveBeenCalledWith(true)
-        const press = async (key: string) => act(async () => {
-            stdin.write(key)
-            await new Promise<void>(resolve => setImmediate(resolve))
+        const press = async (...keys: string[]) => act(async () => {
+            for (const key of keys) {
+                stdin.write(key)
+                await new Promise<void>(resolve => setImmediate(resolve))
+            }
         })
         const tick = async () => act(async () => { await vi.advanceTimersByTimeAsync(100) })
+        if (phase === 'rapid keys') {
+            // Separate keypresses can reach Ink before React replaces the input listener.
+            await press(' ', ' ', ' ', ' ')
+            await tick()
+            expect(onSwitchToLocal).toHaveBeenCalledOnce()
+            await press('\x03', '\x03')
+            expect(onExit).toHaveBeenCalledOnce()
+            return
+        }
         if (phase !== 'remote') {
             await press(' ')
             await press(' ')
@@ -62,7 +73,7 @@ describe('KimiDisplay terminal controls', () => {
         expect(onExit).not.toHaveBeenCalled()
         const confirmation = output
         await press('\x03')
-        await tick()
+        // A switch started by RPC can finish before the display delay, even in 'remote'.
         expect(onExit).toHaveBeenCalledOnce()
         expect(confirmation).toContain('Press Ctrl-C again')
         if (phase === 'draining') expect(confirmation).toContain('Queued turns will not run')
