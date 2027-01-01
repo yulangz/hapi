@@ -214,6 +214,8 @@ and supports fresh sessions only. Reopen requires a server advertising
 - `HAMLET_DISABLE_VERSION_HANDOFF` - Set to `1` to disable automatic runner replacement on CLI binary changes.
 - `HAMLET_RUNNER_SUPERVISED` - Set to `1` only when a supervisor restarts the runner after exit; enables the web Restart control's supervised path.
 
+Doorbell callbacks use the runner's Hub proxy and bypass settings. With a proxy, each monitor gets a temporary authenticated loopback URL for its own `/hamlet/ring` callback. The runner handles the upstream connection and TLS verification. Monitor scripts do not inherit proxy credentials or proxy settings for their own requests. The Python SDK retries a transient failure once within the 30-second callback budget only when a nonempty `dedup_key` is provided. Reuse the event key after an uncertain result and advance saved state only after acknowledgement.
+
 ### Worktree (set by runner)
 
 - `HAMLET_WORKTREE_BASE_PATH` - Base repository path.
