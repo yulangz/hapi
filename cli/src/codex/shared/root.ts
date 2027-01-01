@@ -25,7 +25,7 @@ import { getCodexSystemPrompt } from '../utils/systemPrompt';
 import { record, string } from './gateway';
 import { initializeSharedClient, type SharedLaunchOptions } from './launch';
 import { inheritedSandbox, settingsMatch } from './settings';
-import { readPagedTurns } from './history';
+import { type HistoryWindow, readPagedTurns, readRecentTurns, recentSnapshot } from './history';
 import { planImplementationMessageId, planProposalForItem, planProposalForTurn } from './plan';
 
 type RuntimeSettings = NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]>;
@@ -66,6 +66,9 @@ export class SharedCodexRoot {
     private turnRevision = 0;
     private settingsRevision = 0;
     private refreshing?: Promise<void>;
+    private readonly childTips = new Map<string, string>();
+    private hubGap?: HistoryWindow & { children: Map<string, string> };
+    private restored = false;
     private childHistory: Promise<void> = Promise.resolve();
     private readonly hamlet?: HamletClient;
     private readonly currentInputs = new Map<string, HamletTurn['inputs'][number]>();
@@ -174,6 +177,19 @@ export class SharedCodexRoot {
                 await this.bound;
                 if (this.closed || this.stopping) return;
                 const id = localId ?? randomUUID();
+                // A replacement worker may have the Hub's turn index but no
+                // local ledger. Check that turn before replaying a pending write.
+                const prior = this.projection.turnFor(id);
+                if (prior && !this.queue.owns(id)) {
+                    const thread = await this.readThread(this.threadId, prior);
+                    const turn = Array.isArray(thread.turns) && thread.turns.map(record).find(t => t.id === prior);
+                    if (!turn || !Array.isArray(turn.items) || !turn.items.map(record).some(item =>
+                        item.type === 'userMessage' && this.userMessageId(item) === id)) {
+                        throw new Error('Previous native input could not be verified');
+                    }
+                    await this.queue.committed(id);
+                    return;
+                }
                 const text = formatMessageWithAttachments(message.content.text, message.content.attachments);
                 const resolved = text.trim().startsWith('/') ? await this.queue.command(id, () => this.command(text)) : text;
                 if (resolved === null) { this.session.emitMessagesConsumed([id], { clearQueuedThinkingGrace: true }); return; }
@@ -194,12 +210,19 @@ export class SharedCodexRoot {
         this.session.onReconnect(() => {
             if (!this.threadId || this.closed || this.stopping) return;
             // An emitted socket packet is not a durable hub acknowledgement.
-            // Replay final native history with stable IDs after every reconnect.
+            // Catch up through the last pre-disconnect turn, even after a long outage.
+            const gap = this.hubGap;
             this.projection?.reset();
             this.steeringActive = undefined;
             this.publishedPlanId = undefined;
-            void this.refresh().then(() => this.refreshChildren(false)).then(() => this.queue.replay())
+            void this.recover(gap).then(() => {
+                if (this.hubGap === gap) this.hubGap = undefined;
+                return this.refreshChildren(false, gap?.children);
+            }).then(() => this.queue.replay())
                 .catch(error => logger.debug('[Codex shared] hub resync', error));
+        }, () => {
+            // A second disconnect during recovery must retain the earliest gap.
+            if (this.enabledInbox) this.hubGap = this.hubGap ? { ...this.hubGap } : this.captureGap();
         });
     }
 
@@ -245,6 +268,7 @@ export class SharedCodexRoot {
     }
     async bind(threadId: string, response: Record<string, unknown>, subscribe: boolean): Promise<void> {
         if (this.threadId && this.threadId !== threadId) throw new Error('Cannot retarget a shared HAMLET session');
+        this.restored = this.bootstrap.metadata?.codexSessionId === threadId;
         this.threadId = threadId;
         // Cold history can take longer than the hub's session expiry window.
         this.heartbeat ??= setInterval(() => this.alive(), 2_000);
@@ -278,7 +302,12 @@ export class SharedCodexRoot {
         }));
         if (subscribe) response = record(await this.client.request('thread/resume', { threadId, excludeTurns: true }));
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
-        await this.projection.history(response.thread, () => this.stopping || this.closed); await this.refresh();
+        const snapshot = record(response.thread);
+        const initial = this.restored && Array.isArray(snapshot.turns)
+            ? { ...snapshot, turns: recentSnapshot(snapshot.turns) } : snapshot;
+        await this.projection.history(initial, () => this.stopping || this.closed);
+        // Preserve the initial import of an unbound native thread or a new fork.
+        await this.refresh(this.restored ? {} : 'all');
     }
     async activate(options: SharedLaunchOptions = {}): Promise<void> {
         // Restored input cannot run before the cold-resume settings are applied.
@@ -518,6 +547,8 @@ export class SharedCodexRoot {
                 projection = new SharedCodexProjection(this.session, eventThread, async () => {}, this.threadId);
                 this.children.set(eventThread, projection);
             }
+            const turnId = string(p.turnId) ?? string(record(p.turn).id);
+            if (turnId) this.childTips.set(eventThread, turnId);
             await projection.notification(method, params); return;
         }
         if (method === 'turn/completed') this.session.sendSessionEvent({ type: 'ready' });
@@ -528,20 +559,34 @@ export class SharedCodexRoot {
         if (method === 'thread/queue/changed') await this.queue.reconcile();
         await this.projection.notification(method, params, modelAtReceipt); this.alive();
     }
-    async readThread(threadId = this.threadId, target?: string): Promise<Record<string, unknown>> {
+    async readThread(threadId = this.threadId, target?: string, scope: HistoryWindow | 'all' = 'all'): Promise<Record<string, unknown>> {
+        const recent = scope !== 'all' && !target ? scope : undefined;
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
         if (thread.historyMode === 'paginated' || thread.historyMode === 'legacy') {
-            thread.turns = await readPagedTurns(this.client, threadId, target);
-        } else thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
+            thread.turns = recent
+                ? await readRecentTurns(this.client, threadId, thread.historyMode, recent.through)
+                : await readPagedTurns(this.client, threadId, target);
+        } else {
+            thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: true })).thread);
+            if (recent && Array.isArray(thread.turns)) thread.turns = recentSnapshot(thread.turns, recent.through);
+        }
         return thread;
     }
-    refresh(): Promise<void> {
-        return this.refreshing ??= this.refreshNow().finally(() => { this.refreshing = undefined; });
+    private captureGap() {
+        return { through: this.latestTurn?.id, children: new Map(this.childTips) };
     }
-    private async refreshNow(): Promise<void> {
+    private async recover(gap?: HistoryWindow): Promise<void> {
+        // A snapshot started before the disconnect can miss the entire outage.
+        while (this.refreshing) await this.refreshing.catch(() => {});
+        await this.refresh(gap && !gap.through ? 'all' : { through: gap?.through });
+    }
+    refresh(scope: HistoryWindow | 'all' = {}): Promise<void> {
+        return this.refreshing ??= this.refreshNow(scope).finally(() => { this.refreshing = undefined; });
+    }
+    private async refreshNow(scope: HistoryWindow | 'all'): Promise<void> {
         if (!this.threadId || this.closed || !this.client.isInitialized()) return;
         const revision = this.turnRevision;
-        const thread = await this.readThread();
+        const thread = await this.readThread(this.threadId, undefined, scope);
         const turns = Array.isArray(thread.turns) ? thread.turns.map(record) : [];
         if (revision === this.turnRevision) {
             const active = turns.find(turn => turn.status === 'inProgress');
@@ -555,12 +600,12 @@ export class SharedCodexRoot {
         }
         await this.projection.history(thread, () => this.stopping || this.closed); await this.queue.reconcile(); this.alive();
     }
-    private refreshChildren(subscribe: boolean): Promise<void> {
-        const pending = this.childHistory.catch(() => {}).then(() => this.refreshChildrenNow(subscribe));
+    private refreshChildren(subscribe: boolean, gap?: Map<string, string>): Promise<void> {
+        const pending = this.childHistory.catch(() => {}).then(() => this.refreshChildrenNow(subscribe, gap));
         this.childHistory = pending;
         return pending;
     }
-    private async refreshChildrenNow(subscribe: boolean): Promise<void> {
+    private async refreshChildrenNow(subscribe: boolean, gap?: Map<string, string>): Promise<void> {
         if (this.stopping || this.closed) return;
         let cursor: string | undefined;
         do {
@@ -587,7 +632,14 @@ export class SharedCodexRoot {
             // Replaying a completed/unloaded child must not start its engine.
             try {
                 if (subscribe && loaded.has(id)) await this.client.request('thread/resume', { threadId: id, excludeTurns: true });
-                projection.reset(); await projection.history(await this.readThread(id), () => this.stopping || this.closed);
+                projection.reset();
+                const through = gap?.get(id);
+                // A child created during an outage has no pre-disconnect turn.
+                const scope = gap ? (through ? { through } : 'all') : (this.restored ? {} : 'all');
+                const thread = await this.readThread(id, undefined, scope);
+                const tip = Array.isArray(thread.turns) ? string(record(thread.turns.at(-1)).id) : undefined;
+                if (tip) this.childTips.set(id, tip);
+                await projection.history(thread, () => this.stopping || this.closed);
             } catch (error) { logger.debug('[Codex shared] child history unavailable', { id, error }); }
         }
     }
@@ -600,6 +652,7 @@ export class SharedCodexRoot {
     private async reconnect(): Promise<void> {
         if (this.closed || this.stopping || this.reconnecting || !this.threadId) return;
         this.retry.cancel();
+        const gap = this.captureGap();
         this.reconnecting = true; this.publishSteering(); this.publishPlan(); this.permissions.close();
         try {
             while (!this.closed && !this.stopping) {
@@ -613,7 +666,7 @@ export class SharedCodexRoot {
                     const observedSettings = this.settingsRevision !== settingsRevision;
                     this.acceptSettings(response);
                     if (!observedSettings) this.acceptSettings(this.host.settingsFor(this.threadId) ?? {});
-                    this.projection.reset(); await this.refresh(); this.queue.replay(); await this.refreshChildren(true);
+                    this.projection.reset(); await this.recover(gap); this.queue.replay(); await this.refreshChildren(true, gap.children);
                     return;
                 } catch (error) {
                     this.permissions.close();
@@ -794,12 +847,14 @@ export class SharedCodexRoot {
             throw new Error('In-place rewind is not supported for concurrent Codex clients; fork at the message instead');
         });
     }
+    private userMessageId(item: Record<string, unknown>): string | undefined {
+        return string(item.clientId ?? item.clientUserMessageId) ?? (item.id ? `codex:${this.threadId}:user:${item.id}` : undefined);
+    }
     private async assertBoundary(localId: string, turnId: string): Promise<Record<string, unknown>> {
-        const thread = await this.readThread();
+        const thread = await this.readThread(this.threadId, turnId);
         const turn = (Array.isArray(thread.turns) ? thread.turns.map(record) : []).find(turn => turn.id === turnId);
         const first = (Array.isArray(turn?.items) ? turn.items.map(record) : []).find(item => item.type === 'userMessage');
-        const firstId = string(first?.clientId ?? first?.clientUserMessageId) ?? (first?.id ? `codex:${this.threadId}:user:${first.id}` : undefined);
-        if (firstId !== localId) throw new Error('Cannot cut inside a steered native turn. Select its first message.');
+        if (!first || this.userMessageId(first) !== localId) throw new Error('Cannot cut inside a steered native turn. Select its first message.');
         return thread;
     }
     freshParams(): Record<string, unknown> {

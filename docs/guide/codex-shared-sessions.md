@@ -104,6 +104,21 @@ being received on the same app-server connection.
 
 ## Recovery and local data
 
+Resuming an existing binding normally syncs the most recent 100 native Codex
+items, including tool events. Each empty turn counts as one item. The sync keeps
+the entire oldest included turn and any active turn so a tool call and its
+result stay together. This changes only what the wrapper sends to the Hub.
+Codex retains the original thread and model context. Scrolling back reads older
+messages already stored in the Hub.
+
+The first import of an unbound thread or a new fork still copies its history.
+During a live disconnect the wrapper remembers the last root turn and extends
+the sync back to it if needed. A fork at an older message or a missing delivery
+receipt can trigger a separate lookup beyond the window. A cold start has no
+live disconnect marker, so native activity outside the window while the wrapper
+was stopped may be visible only in Codex. Older servers without paging still
+return a full snapshot before the wrapper selects recent turns.
+
 - Hub outage: existing native threads continue. Reconnect reconciles history,
   queue and pending state with stable IDs.
 - Runner restart: use existing Runner process tracking/recovery. Live attachment

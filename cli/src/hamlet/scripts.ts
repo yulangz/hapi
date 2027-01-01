@@ -7,6 +7,15 @@ from pathlib import Path
 import tempfile
 import time
 import urllib.request
+import urllib.error
+import http.client
+import ssl
+import sys
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 def ring(*, prompt=None, vars=None, dedup_key=None):
@@ -15,8 +24,36 @@ def ring(*, prompt=None, vars=None, dedup_key=None):
         json.dumps(payload).encode(), method="POST", headers={
         "Authorization": "Bearer " + os.environ["DOORBELL_TOKEN"],
         "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    # The Runner selected direct or loopback delivery. Leave the monitor's
+    # default opener and any proxy it uses for its own requests untouched.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    deadline = time.monotonic() + 30
+    for attempt in range(2):
+        try:
+            with opener.open(request, timeout=max(0.01, deadline - time.monotonic())) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            code = error.code
+            kind = error.headers.get("X-Hamlet-Ring-Error")
+            if kind not in ("network", "timeout", "tls"):
+                kind = "http"
+            error.close()
+            failure = urllib.error.HTTPError(request.full_url, code, "ring " + kind, {}, None)
+            retry = code in (502, 503, 504) and kind != "tls"
+            detail = "%s status=%d" % (kind, code)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            reason = getattr(error, "reason", error)
+            kind = ("tls" if isinstance(reason, ssl.SSLError) else
+                    "timeout" if isinstance(reason, TimeoutError) else
+                    "invalid-response" if isinstance(reason, ValueError) else "network")
+            failure = urllib.error.URLError("ring " + kind)
+            retry = kind in ("network", "timeout")
+            detail = kind
+        again = retry and attempt == 0 and bool(dedup_key) and deadline - time.monotonic() > 0.5
+        print("doorbell ring: %s retry=%s" % (detail, again), file=sys.stderr, flush=True)
+        if not again:
+            raise failure from None
+        time.sleep(0.25)
 
 
 class State:

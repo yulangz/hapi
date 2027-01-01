@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readPagedTurns } from './history';
+import { readPagedTurns, readRecentTurns } from './history';
 
 describe('paged native history', () => {
     it('restarts with full one-turn pages when a legacy server rejects item paging', async () => {
@@ -91,5 +91,60 @@ describe('paged native history', () => {
     it('rejects malformed entries instead of replaying empty items', async () => {
         const request = vi.fn().mockResolvedValueOnce({ data: [{ id: 'turn' }] }).mockResolvedValueOnce({ data: [{ id: 'bare-item', type: 'agentMessage' }] });
         await expect(readPagedTurns({ request }, 'root')).rejects.toThrow('item history entry');
+    });
+});
+
+describe('recent native history', () => {
+    const turns = Array.from({ length: 3904 }, (_, i) => ({
+        id: String(i), status: 'completed',
+        items: Array.from({ length: 13 }, (_, j) => ({ id: i + '-' + j, type: 'agentMessage' }))
+    }));
+    function history() {
+        return vi.fn(async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+            if (method === 'thread/items/list') {
+                const t = turns[Number(params.turnId)];
+                return { data: t.items.map(item => ({ turnId: t.id, item })) };
+            }
+            expect(method).toBe('thread/turns/list');
+            expect(params.sortDirection).toBe('desc');
+            const end = Number(params.cursor ?? turns.length);
+            const start = Math.max(0, end - Number(params.limit));
+            return { data: turns.slice(start, end).reverse().map(t =>
+                params.itemsView === 'full' ? t : { ...t, items: [] }), nextCursor: start ? String(start) : null };
+        });
+    }
+    it.each(['legacy', 'paginated'])('loads a chronological tail of whole turns for %s', async mode => {
+        const request = history();
+        expect(await readRecentTurns({ request }, 'thread', mode)).toEqual(turns.slice(-8));
+        expect(request.mock.calls.length).toBeLessThanOrEqual(10);
+    });
+    it('keeps the same window when item paging turns out to be unavailable', async () => {
+        const request = history();
+        request.mockResolvedValueOnce({ data: [{ ...turns.at(-1)!, items: [] }] })
+            .mockRejectedValueOnce(new Error('thread/items/list is not supported yet'));
+        expect(await readRecentTurns({ request }, 'thread', 'paginated')).toEqual(turns.slice(-8));
+        expect(request).toHaveBeenCalledTimes(3);
+    });
+    it('finishes all item pages of the boundary turn before stopping', async () => {
+        const items = turns.slice(0, 9).flatMap(t => t.items);
+        const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'thread/turns/list') return { data: [{ id: 'turn' }], nextCursor: 'older' };
+            const start = Number(params.cursor ?? 0);
+            const end = start + Number(params.limit);
+            return { data: items.slice(start, end).map(item => ({ item })), nextCursor: end < items.length ? String(end) : null };
+        });
+        expect(await readRecentTurns({ request }, 'thread', 'paginated')).toEqual([{ id: 'turn', items }]);
+        expect(request).toHaveBeenCalledTimes(7);
+    });
+    it('extends only to a missed disconnect boundary', async () => {
+        const request = history();
+        expect(await readRecentTurns({ request }, 'thread', 'legacy', '3880')).toEqual(turns.slice(3880));
+        expect(request.mock.calls.length).toBeLessThanOrEqual(24);
+    });
+    it('keeps a long active turn intact and stops before fetching an older page', async () => {
+        const active = { ...turns[0], status: 'inProgress', items: turns.slice(0, 12).flatMap(t => t.items) };
+        const request = vi.fn().mockResolvedValueOnce({ data: [active], nextCursor: 'older' });
+        expect(await readRecentTurns({ request }, 'thread', 'legacy')).toEqual([active]);
+        expect(request).toHaveBeenCalledTimes(1);
     });
 });

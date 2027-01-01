@@ -4,6 +4,7 @@ import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configuration } from '@/configuration'
 import { buildFilteredEnv, resolveShellCommand } from '@/terminal/TerminalManager'
+import { ringEndpoint } from './ringEndpoint'
 import { doorbellSdk, supervisor } from './scripts'
 
 export async function machineExec({ command, cwd }: { command: string; cwd?: string }) {
@@ -96,20 +97,32 @@ export class Doorbells {
             writeFile(join(dir, 'doorbell.py'), doorbellSdk),
         ])
         if (this.closed) return
+        const endpoint = await ringEndpoint(configuration.apiUrl, b.token)
+        if (this.closed) {
+            endpoint.close()
+            return
+        }
         const interpreter = process.platform === 'win32' ? 'python' : 'python3'
-        const child = spawn(interpreter, ['-u', '-c', supervisor, script, join(dir, 'output.log')], {
-            cwd: b.directory,
-            stdio: ['pipe', 'ignore', 'ignore'],
-            env: {
-                PATH: process.env.PATH,
-                HOME: process.env.HOME,
-                PYTHONPATH: dir,
-                DOORBELL_AGENT_ID: b.owner,
-                DOORBELL_TOKEN: b.token,
-                DOORBELL_STATE_DIR: join(dir, 'state'),
-                DOORBELL_URL: configuration.apiUrl + '/hamlet/ring',
-            },
-        })
+        let child: ChildProcess
+        try {
+            child = spawn(interpreter, ['-u', '-c', supervisor, script, join(dir, 'output.log')], {
+                cwd: b.directory,
+                stdio: ['pipe', 'ignore', 'ignore'],
+                env: {
+                    PATH: process.env.PATH,
+                    HOME: process.env.HOME,
+                    PYTHONPATH: dir,
+                    DOORBELL_AGENT_ID: b.owner,
+                    DOORBELL_TOKEN: endpoint.token,
+                    DOORBELL_STATE_DIR: join(dir, 'state'),
+                    DOORBELL_URL: endpoint.url,
+                },
+            })
+        } catch (error) {
+            endpoint.close()
+            throw error
+        }
+        child.once('close', endpoint.close)
         m.child = child
         m.error = null
         const started = Date.now()

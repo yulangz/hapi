@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, writeFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentState, Metadata } from '@/api/types';
@@ -77,6 +77,83 @@ describe.skipIf(process.env.HAMLET_RUN_SHARED_CODEX_TESTS !== '1')('installed Co
             expect([...state.sessions.values()].every(session => session.consumed.length === 0)).toBe(true);
         } finally {
             await client?.disconnect(); abort.abort(); await running.catch(() => {});
+            await rm(home, { recursive: true, force: true, maxRetries: 3 });
+        }
+    }, 45_000);
+    it('cold-resumes the same legacy thread from recent history without trimming the native rollout', async () => {
+        const home = await mkdtemp('/tmp/hamlet-shared-tail-'); state.home = home;
+        const ch = join(home, 'codex'); await mkdir(ch);
+        let requests = 0;
+        const model = createServer((request, response) => {
+            if (!request.url?.endsWith('/responses')) { response.writeHead(404).end(); return; }
+            requests++;
+            request.resume();
+            const id = randomUUID();
+            const events = [{ type: 'response.created', response: { id } },
+                { type: 'response.output_item.done', item: { type: 'message', role: 'assistant', id: 'msg_' + id,
+                    content: [{ type: 'output_text', text: 'AFTER RESUME' }] } },
+                { type: 'response.completed', response: { id, usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } } }];
+            response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            response.end(events.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''));
+        });
+        await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+        const port = (model.address() as { port: number }).port;
+        await writeFile(join(ch, 'config.toml'), 'model = "mock-model"\nmodel_provider = "mock"\ncheck_for_update_on_startup = false\n[model_providers.mock]\nname = "Isolated mock"\nbase_url = "http://127.0.0.1:' + port + '/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n[analytics]\nenabled = false\n[feedback]\nenabled = false\n');
+        vi.stubEnv('CODEX_HOME', ch); vi.stubEnv('HOME', home);
+        const seed = new CodexAppServerClient({ cwd: home });
+        const abort = new AbortController();
+        let running: Promise<void> | undefined;
+        let read: CodexAppServerClient | undefined;
+        try {
+            await initializeSharedClient(seed);
+            const thread = record(record(await seed.request('thread/start', { cwd: home, historyMode: 'legacy' })).thread);
+            const threadId = String(thread.id);
+            await seed.request('thread/metadata/update', { threadId, gitInfo: { branch: 'fixture' } });
+            await seed.disconnect();
+            // Only the temporary, offline native rollout receives synthetic events.
+            const path = String(thread.path);
+            expect(path.startsWith(ch + '/sessions/')).toBe(true);
+            const lines: string[] = [];
+            const timestamp = new Date().toISOString();
+            for (let i = 0; i < 128; i++) {
+                const turnId = randomUUID();
+                for (const payload of [
+                    { type: 'task_started', turn_id: turnId, started_at: 1, model_context_window: 100000, collaboration_mode_kind: 'default' },
+                    { type: 'user_message', message: 'User' + i, images: [], local_images: [], text_elements: [] },
+                    { type: 'agent_message', message: 'Reply' + i, phase: 'final_answer' },
+                    { type: 'task_complete', turn_id: turnId, last_agent_message: 'Reply' + i, completed_at: 2 }
+                ]) lines.push(JSON.stringify({ timestamp, type: 'event_msg', payload }));
+            }
+            await appendFile(path, lines.join('\n') + '\n');
+            const session = new MockSession(home);
+            session.metadata.codexSessionId = threadId;
+            const { bootstrapExistingSession } = await import('@/agent/sessionFactory');
+            vi.mocked(bootstrapExistingSession).mockResolvedValueOnce({
+                session, metadata: session.metadata, sessionInfo: { id: session.sessionId, namespace: 'test' }, workingDirectory: home
+            } as unknown as Awaited<ReturnType<typeof bootstrapExistingSession>>);
+            const { runSharedRuntime } = await import('./runtime');
+            const ready = Promise.withResolvers<import('./runtime').RuntimeReady>();
+            running = runSharedRuntime({ workingDirectory: home, resumeSessionId: threadId, existingSessionId: session.sessionId },
+                ready.resolve, abort.signal);
+            const { runtime, sessionId } = await Promise.race([ready.promise, running.then(() => { throw new Error('Runtime stopped'); })]);
+            expect(sessionId).toBe(session.sessionId);
+            expect(runtime.sessions[sessionId].threadId).toBe(threadId);
+            const replies = session.messages.map(record).filter(m => m.type === 'message').map(m => m.message);
+            expect(replies).toEqual(Array.from({ length: 50 }, (_, i) => 'Reply' + (78 + i)));
+            read = new CodexAppServerClient({ endpoint: runtime.endpoint, token: runtime.token });
+            await initializeSharedClient(read);
+            const page = record(await read.request('thread/turns/list', { threadId, limit: 1, sortDirection: 'asc', itemsView: 'full' }));
+            expect(page.data).toMatchObject([{ items: [{ type: 'userMessage' }, { text: 'Reply0' }] }]);
+            expect(requests).toBe(0);
+            session.user!({ content: { text: 'NEW INPUT' } }, 'after-resume');
+            await vi.waitFor(() => expect(session.messages).toContainEqual(
+                expect.objectContaining({ type: 'message', message: 'AFTER RESUME' })), { timeout: 15_000 });
+            expect(session.consumed).toContain('after-resume');
+            expect(requests).toBe(1);
+        } finally {
+            await seed.disconnect(); await read?.disconnect(); abort.abort(); await running?.catch(() => {});
+            await new Promise<void>(resolve => model.close(() => resolve()));
+            vi.restoreAllMocks();
             await rm(home, { recursive: true, force: true, maxRetries: 3 });
         }
     }, 45_000);
